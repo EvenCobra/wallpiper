@@ -190,6 +190,14 @@ in
 
       services.desktopManager.gnome.sessionPath = lib.mkIf (cfg.portal == "gnome") [ package ];
 
+      # Ensure sessions started through the display-manager wrapper import the
+      # live Wayland/desktop variables into the systemd user manager.
+      services.xserver.displayManager.importedVariables = [
+        "WAYLAND_DISPLAY"
+        "XDG_RUNTIME_DIR"
+        "XDG_CURRENT_DESKTOP"
+      ];
+
       systemd.user.services.wallpiper = lib.mkIf cfg.systemd.enable {
         description = "Wallpiper daemon";
         wantedBy = [ "graphical-session.target" ];
@@ -202,6 +210,13 @@ in
           ExecStart = "${package}/bin/wallpiperd";
           Restart = "on-failure";
           RestartSec = 2;
+          # Pull the current session values from the systemd user manager
+          # rather than baking them in at build time.
+          PassEnvironment = [
+            "WAYLAND_DISPLAY"
+            "XDG_RUNTIME_DIR"
+            "XDG_CURRENT_DESKTOP"
+          ];
         };
         unitConfig.StartLimitIntervalSec = 0;
       };

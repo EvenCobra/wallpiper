@@ -55,8 +55,11 @@ Or with the local checkout:
 
 The module installs the portal package system-wide and runs `wallpiperd` as a
 systemd user service (`systemd.user.services.wallpiper`) started with
-`graphical-session.target`. It maps the options below to the environment
-variables documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
+`graphical-session.target`. The service pulls the live `WAYLAND_DISPLAY`,
+`XDG_RUNTIME_DIR`, and `XDG_CURRENT_DESKTOP` values from the systemd user
+manager (and adds them to the display-manager import list) instead of
+hardcoding them. It maps the options below to the environment variables
+documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 
 | Option | Env var | Default | Notes |
 | --- | --- | --- | --- |
