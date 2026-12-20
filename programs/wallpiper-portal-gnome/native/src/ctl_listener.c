@@ -32,12 +32,28 @@
 #include <graphene.h>
 #include <meta/meta-cursor-tracker.h>
 
+#include <EGL/eglext.h>
+
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#ifndef EGL_DEVICE_EXT
+#define EGL_DEVICE_EXT 0x322C
+#endif
+#ifndef EGL_DRM_DEVICE_FILE_EXT
+#define EGL_DRM_DEVICE_FILE_EXT 0x3233
+#endif
+#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#endif
 
 typedef struct {
   guint8 *pixels;
@@ -75,6 +91,107 @@ static void *wp_gnome_capture_encode_and_reply(void *arg) {
   g_free(job->path);
   g_free(job);
   return NULL;
+}
+
+static gboolean parse_render_node_env(uint32_t *out_major,
+                                      uint32_t *out_minor) {
+  const char *value = g_getenv("WALLPIPER_CAPTURE_RENDER_NODE");
+  if (!value || !*value)
+    return FALSE;
+  unsigned int parsed_major = 0;
+  unsigned int parsed_minor = 0;
+  char trailing = '\0';
+  if (sscanf(value, "%u:%u%c", &parsed_major, &parsed_minor, &trailing) != 2)
+    return FALSE;
+  *out_major = parsed_major;
+  *out_minor = parsed_minor;
+  return TRUE;
+}
+
+static gboolean
+query_egl_render_node(EGLDisplay display, uint32_t *out_major,
+                      uint32_t *out_minor) {
+  if (display == EGL_NO_DISPLAY)
+    return FALSE;
+
+  typedef EGLBoolean (*EglQueryDisplayAttribEXTFunc)(EGLDisplay, EGLint,
+                                                     EGLAttrib *);
+  typedef const char *(*EglQueryDeviceStringEXTFunc)(EGLDeviceEXT, EGLint);
+  EglQueryDisplayAttribEXTFunc query_display_attrib =
+      (EglQueryDisplayAttribEXTFunc)eglGetProcAddress(
+          "eglQueryDisplayAttribEXT");
+  EglQueryDeviceStringEXTFunc query_device_string =
+      (EglQueryDeviceStringEXTFunc)eglGetProcAddress(
+          "eglQueryDeviceStringEXT");
+  if (!query_display_attrib || !query_device_string)
+    return FALSE;
+
+  EGLAttrib device_attrib = 0;
+  if (!query_display_attrib(display, EGL_DEVICE_EXT, &device_attrib))
+    return FALSE;
+  EGLDeviceEXT device = (EGLDeviceEXT)device_attrib;
+  if (!device)
+    return FALSE;
+
+  const char *path =
+      query_device_string(device, EGL_DRM_RENDER_NODE_FILE_EXT);
+  if (!path)
+    path = query_device_string(device, EGL_DRM_DEVICE_FILE_EXT);
+  if (!path)
+    return FALSE;
+
+  struct stat st;
+  if (stat(path, &st) != 0)
+    return FALSE;
+  *out_major = major(st.st_rdev);
+  *out_minor = minor(st.st_rdev);
+  return TRUE;
+}
+
+static gboolean scan_render_node(uint32_t *out_major, uint32_t *out_minor) {
+  DIR *dir = opendir("/dev/dri");
+  if (!dir)
+    return FALSE;
+
+  gboolean found = FALSE;
+  int best_minor = -1;
+  char best_path[64] = {0};
+  struct dirent *entry;
+  while ((entry = readdir(dir)) != NULL) {
+    int minor_value = 0;
+    int matched_len = 0;
+    if (sscanf(entry->d_name, "renderD%d%n", &minor_value, &matched_len) !=
+            1 ||
+        entry->d_name[matched_len] != '\0')
+      continue;
+    if (!found || minor_value < best_minor) {
+      int written = snprintf(best_path, sizeof(best_path),
+                             "/dev/dri/renderD%d", minor_value);
+      if (written > 0 && (size_t)written < sizeof(best_path)) {
+        best_minor = minor_value;
+        found = TRUE;
+      }
+    }
+  }
+  closedir(dir);
+
+  if (!found)
+    return FALSE;
+  struct stat st;
+  if (stat(best_path, &st) != 0)
+    return FALSE;
+  *out_major = major(st.st_rdev);
+  *out_minor = minor(st.st_rdev);
+  return TRUE;
+}
+
+static gboolean gnome_render_node(WallpiperPortalState *state,
+                                  uint32_t *out_major, uint32_t *out_minor) {
+  if (parse_render_node_env(out_major, out_minor))
+    return TRUE;
+  if (query_egl_render_node(state->egl_display, out_major, out_minor))
+    return TRUE;
+  return scan_render_node(out_major, out_minor);
 }
 
 static gboolean on_ctl_socket_connectable(gint fd, GIOCondition condition,
@@ -164,6 +281,15 @@ static gboolean on_ctl_socket_connectable(gint fd, GIOCondition condition,
         g_strdup_printf("CURSOR_POS %d %d\n", (int)point.x, (int)point.y);
   } else if (g_strcmp0(line, "PING") == 0) {
     response = g_strdup("OK\n");
+  } else if (g_strcmp0(line, "RENDER_NODE") == 0) {
+    uint32_t node_major = 0;
+    uint32_t node_minor = 0;
+    if (gnome_render_node(state, &node_major, &node_minor)) {
+      response =
+          g_strdup_printf("RENDER_NODE %u %u\n", node_major, node_minor);
+    } else {
+      response = g_strdup("ERR render node unavailable\n");
+    }
   } else if (g_str_has_prefix(line, "CAPTURE ")) {
     gchar **parts = g_strsplit(line + strlen("CAPTURE "), " ", 2);
     gchar *channel_end = NULL;

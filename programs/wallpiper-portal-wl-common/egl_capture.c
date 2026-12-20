@@ -64,7 +64,25 @@ typedef struct {
   GLint blitTexLoc;
 } wp_wl_egl_capture_ctx_t;
 
-static wp_wl_egl_capture_ctx_t g_ctx;
+static wp_wl_egl_capture_ctx_t g_ctx = {.drm_fd = -1};
+
+static bool ensure_drm_fd(int *out_fd);
+
+static bool parse_render_node_env(uint32_t *out_major, uint32_t *out_minor) {
+  const char *value = getenv("WALLPIPER_CAPTURE_RENDER_NODE");
+  if (!value || !*value) {
+    return false;
+  }
+  unsigned int parsed_major = 0;
+  unsigned int parsed_minor = 0;
+  char trailing = '\0';
+  if (sscanf(value, "%u:%u%c", &parsed_major, &parsed_minor, &trailing) != 2) {
+    return false;
+  }
+  *out_major = parsed_major;
+  *out_minor = parsed_minor;
+  return true;
+}
 
 static bool open_render_node(int *out_fd) {
   DIR *dir = opendir("/dev/dri");
@@ -104,6 +122,14 @@ static bool open_render_node(int *out_fd) {
     return false;
   }
   *out_fd = fd;
+  return true;
+}
+
+static bool ensure_drm_fd(int *out_fd) {
+  if (g_ctx.drm_fd < 0 && !open_render_node(&g_ctx.drm_fd)) {
+    return false;
+  }
+  *out_fd = g_ctx.drm_fd;
   return true;
 }
 
@@ -186,7 +212,7 @@ static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
   }
   ctx->attempted = true;
 
-  if (!open_render_node(&ctx->drm_fd)) {
+  if (!ensure_drm_fd(&ctx->drm_fd)) {
     snprintf(err, err_len, "%s", "no /dev/dri/renderD* node found");
     return false;
   }
@@ -288,12 +314,16 @@ static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
 }
 
 bool wp_wl_egl_render_node(uint32_t *out_major, uint32_t *out_minor) {
-  char err[128];
-  if (!ensure_egl_ctx(&g_ctx, err, sizeof(err))) {
+  if (parse_render_node_env(out_major, out_minor)) {
+    return true;
+  }
+
+  int drm_fd = -1;
+  if (!ensure_drm_fd(&drm_fd)) {
     return false;
   }
   struct stat st;
-  if (fstat(g_ctx.drm_fd, &st) != 0) {
+  if (fstat(drm_fd, &st) != 0) {
     return false;
   }
   *out_major = major(st.st_rdev);

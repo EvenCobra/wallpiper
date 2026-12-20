@@ -49,25 +49,34 @@ static uint32_t g_render_node_minor = 0;
 #define WP_RENDER_NODE_RETRY_MS 150
 
 static void fetch_render_node(const char *name) {
+  char last_err[256] = {0};
   for (int attempt = 0; attempt < WP_RENDER_NODE_ATTEMPTS; attempt++) {
     wp_ctl_response_t node_resp;
-    if (wp_send_ctl_request(name, WP_CTL_REQUEST_RENDER_NODE, &node_resp) &&
-        node_resp.tag == WP_CTL_RESPONSE_RENDER_NODE) {
-      printf("%s portal render node: %u:%u\n", name,
-             node_resp.render_node_major, node_resp.render_node_minor);
-      pthread_mutex_lock(&g_state_mutex);
-      g_render_node_major = node_resp.render_node_major;
-      g_render_node_minor = node_resp.render_node_minor;
-      g_has_render_node = true;
-      g_render_node_attempted = true;
-      pthread_mutex_unlock(&g_state_mutex);
-      return;
+    if (wp_send_ctl_request(name, WP_CTL_REQUEST_RENDER_NODE, &node_resp)) {
+      if (node_resp.tag == WP_CTL_RESPONSE_RENDER_NODE) {
+        printf("%s portal render node: %u:%u\n", name,
+               node_resp.render_node_major, node_resp.render_node_minor);
+        pthread_mutex_lock(&g_state_mutex);
+        g_render_node_major = node_resp.render_node_major;
+        g_render_node_minor = node_resp.render_node_minor;
+        g_has_render_node = true;
+        g_render_node_attempted = true;
+        pthread_mutex_unlock(&g_state_mutex);
+        return;
+      }
+      if (node_resp.tag == WP_CTL_RESPONSE_ERR && node_resp.err[0]) {
+        snprintf(last_err, sizeof(last_err), "%s", node_resp.err);
+      }
     }
     struct timespec ts = {.tv_sec = 0,
                           .tv_nsec = WP_RENDER_NODE_RETRY_MS * 1000000L};
     nanosleep(&ts, NULL);
   }
-  printf("%s portal did not report a render node\n", name);
+  if (last_err[0]) {
+    printf("%s portal did not report a render node: %s\n", name, last_err);
+  } else {
+    printf("%s portal did not report a render node\n", name);
+  }
   pthread_mutex_lock(&g_state_mutex);
   g_render_node_attempted = true;
   pthread_mutex_unlock(&g_state_mutex);

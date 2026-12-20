@@ -38,9 +38,14 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 namespace WallpiperKde {
@@ -60,6 +65,58 @@ constexpr int32_t kGeometryTolerancePx = 2;
 
 bool nearlyEqual(int64_t a, int64_t b) {
   return std::abs(a - b) <= kGeometryTolerancePx;
+}
+
+std::optional<std::pair<uint32_t, uint32_t>> envRenderNode() {
+  const char *value = std::getenv("WALLPIPER_CAPTURE_RENDER_NODE");
+  if (!value || !*value) {
+    return std::nullopt;
+  }
+  unsigned int parsed_major = 0;
+  unsigned int parsed_minor = 0;
+  char trailing = '\0';
+  if (std::sscanf(value, "%u:%u%c", &parsed_major, &parsed_minor, &trailing) !=
+      2) {
+    return std::nullopt;
+  }
+  return std::make_pair(parsed_major, parsed_minor);
+}
+
+std::optional<std::pair<uint32_t, uint32_t>> scanRenderNode() {
+  DIR *dir = opendir("/dev/dri");
+  if (!dir) {
+    return std::nullopt;
+  }
+  bool found = false;
+  int bestMinor = -1;
+  char bestPath[64] = {0};
+  while (struct dirent *entry = readdir(dir)) {
+    int minorValue = 0;
+    int matchedLen = 0;
+    if (std::sscanf(entry->d_name, "renderD%d%n", &minorValue, &matchedLen) !=
+            1 ||
+        entry->d_name[matchedLen] != '\0') {
+      continue;
+    }
+    if (!found || minorValue < bestMinor) {
+      int written = std::snprintf(bestPath, sizeof(bestPath),
+                                  "/dev/dri/renderD%d", minorValue);
+      if (written > 0 && static_cast<size_t>(written) < sizeof(bestPath)) {
+        bestMinor = minorValue;
+        found = true;
+      }
+    }
+  }
+  closedir(dir);
+  if (!found) {
+    return std::nullopt;
+  }
+  struct stat st{};
+  if (::stat(bestPath, &st) != 0) {
+    return std::nullopt;
+  }
+  return std::make_pair(static_cast<uint32_t>(::major(st.st_rdev)),
+                        static_cast<uint32_t>(::minor(st.st_rdev)));
 }
 
 /*
@@ -146,13 +203,18 @@ CaptureCoordinator::CaptureCoordinator(QObject *parent)
         QMetaObject::invokeMethod(
             this,
             [this, &result]() {
-              if (!m_primaryItem) {
+              if (auto envNode = envRenderNode()) {
+                result = envNode;
                 return;
               }
-              uint32_t major = 0, minor = 0;
-              if (m_primaryItem->queryRenderNode(&major, &minor)) {
-                result = std::make_pair(major, minor);
+              if (m_primaryItem) {
+                uint32_t nodeMajor = 0, nodeMinor = 0;
+                if (m_primaryItem->queryRenderNode(&nodeMajor, &nodeMinor)) {
+                  result = std::make_pair(nodeMajor, nodeMinor);
+                  return;
+                }
               }
+              result = scanRenderNode();
             },
             Qt::BlockingQueuedConnection);
         return result;
