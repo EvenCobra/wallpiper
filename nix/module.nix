@@ -15,6 +15,14 @@ let
       portal = cfg.portal;
     };
 
+  sessionEnvVars =
+    [
+      "WAYLAND_DISPLAY"
+      "XDG_RUNTIME_DIR"
+      "XDG_CURRENT_DESKTOP"
+    ]
+    ++ lib.optional (cfg.portal == "hyprland") "HYPRLAND_INSTANCE_SIGNATURE";
+
   baseEnv = {
     WALLPIPER_PORTAL = cfg.portal;
     WALLPIPER_TEMP_DIR = cfg.tempDir;
@@ -192,11 +200,7 @@ in
 
       # Ensure sessions started through the display-manager wrapper import the
       # live Wayland/desktop variables into the systemd user manager.
-      services.xserver.displayManager.importedVariables = [
-        "WAYLAND_DISPLAY"
-        "XDG_RUNTIME_DIR"
-        "XDG_CURRENT_DESKTOP"
-      ];
+      services.xserver.displayManager.importedVariables = sessionEnvVars;
 
       systemd.user.services.wallpiper = lib.mkIf cfg.systemd.enable {
         description = "Wallpiper daemon";
@@ -212,11 +216,7 @@ in
           RestartSec = 2;
           # Pull the current session values from the systemd user manager
           # rather than baking them in at build time.
-          PassEnvironment = [
-            "WAYLAND_DISPLAY"
-            "XDG_RUNTIME_DIR"
-            "XDG_CURRENT_DESKTOP"
-          ];
+          PassEnvironment = sessionEnvVars;
         };
         unitConfig.StartLimitIntervalSec = 0;
       };
