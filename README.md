@@ -41,6 +41,10 @@ We welcome additional packaging submissions, all related packaging logic resides
 
 Get it from the [AUR](https://aur.archlinux.org/packages/wallpiper), or compile [manually below](##building-from-source). 
 
+### NixOS (flake)
+
+The repository includes a flake with portal packages and a NixOS module; see [docs/NIX.md](./docs/NIX.md).
+
 
 ## Building from source[^4]
 

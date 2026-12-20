@@ -1,0 +1,210 @@
+{ self }:
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.services.wallpiper;
+  portalNames = [ "gnome" "kde" "hyprland" "sway" "cosmic" "i3" ];
+
+  # Build only the portal selected by the user, using the system's nixpkgs so
+  # the mutter/Qt dependencies match the desktop environment.
+  package =
+    if cfg.package != null then cfg.package
+    else if cfg.portal == null then null
+    else pkgs.callPackage ./package.nix {
+      src = self;
+      portal = cfg.portal;
+    };
+
+  baseEnv = {
+    WALLPIPER_PORTAL = cfg.portal;
+    WALLPIPER_TEMP_DIR = cfg.tempDir;
+    WALLPIPER_TRAY_OPTS = cfg.trayOpts;
+  }
+  // lib.optionalAttrs (cfg.steamRoot != null) {
+    WALLPIPER_STEAM_ROOT = cfg.steamRoot;
+  }
+  // lib.optionalAttrs (cfg.protonBin != null) {
+    WALLPIPER_PROTON_BIN = cfg.protonBin;
+  }
+  // lib.optionalAttrs (cfg.weExe != null) {
+    WALLPIPER_WE_EXE = cfg.weExe;
+  }
+  // lib.optionalAttrs (cfg.wineBin != null) {
+    WALLPIPER_WINE_BIN = cfg.wineBin;
+  }
+  // lib.optionalAttrs (cfg.runtimeDir != null) {
+    WALLPIPER_RUNTIME_DIR = cfg.runtimeDir;
+  }
+  // lib.optionalAttrs (cfg.captureRenderNode != null) {
+    WALLPIPER_CAPTURE_RENDER_NODE = cfg.captureRenderNode;
+  }
+  // lib.optionalAttrs (cfg.weUiScaleFactor != null) {
+    WALLPIPER_WE_UI_SCALE_FACTOR =
+      if builtins.isFloat cfg.weUiScaleFactor
+      then builtins.toJSON cfg.weUiScaleFactor
+      else toString cfg.weUiScaleFactor;
+  }
+  // cfg.extraEnvironment;
+in
+{
+  options.services.wallpiper = {
+    enable = lib.mkEnableOption "Wallpiper, a native Wallpaper Engine translation layer";
+
+    portal = lib.mkOption {
+      type = lib.types.nullOr (lib.types.enum portalNames);
+      default = null;
+      example = "hyprland";
+      description = ''
+        Desktop portal to install and run. This selects the matching
+        `wallpiper-portal-<name>` package and sets `WALLPIPER_PORTAL`.
+        `gnome` and `kde` also install their Shell extension / Plasma
+        Wallpaper plugin.
+      '';
+    };
+
+    package = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = ''
+        Override the wallpiper package. By default the portal-specific
+        package matching {option}`services.wallpiper.portal` is used.
+      '';
+    };
+
+    tempDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/tmp/wallpiper";
+      description = "Directory for ephemeral wallpiper files and sockets (`WALLPIPER_TEMP_DIR`).";
+    };
+
+    runtimeDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.local/state/wallpiper";
+      description = ''
+        Persistent state directory (`WALLPIPER_RUNTIME_DIR`). When unset,
+        wallpiper uses `$XDG_STATE_HOME/wallpiper` or
+        `~/.local/state/wallpiper`.
+      '';
+    };
+
+    steamRoot = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.local/share/Steam";
+      description = ''
+        Steam library root (`WALLPIPER_STEAM_ROOT`). Use an absolute path;
+        when unset wallpiper auto-detects common Steam locations.
+      '';
+    };
+
+    protonBin = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.local/share/Steam/compatibilitytools.d/GE-Proton11-5/proton";
+      description = ''
+        Path to the Proton launcher (`WALLPIPER_PROTON_BIN`). When unset
+        wallpiper auto-detects a Proton installation under Steam.
+      '';
+    };
+
+    weExe = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.local/share/Steam/steamapps/common/wallpaper_engine/wallpaper64.exe";
+      description = ''
+        Path to Wallpaper Engine's executable (`WALLPIPER_WE_EXE`). Defaults
+        to the path under {option}`services.wallpiper.steamRoot`.
+      '';
+    };
+
+    wineBin = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.local/share/Steam/compatibilitytools.d/GE-Proton11-5/files/bin/wine";
+      description = ''
+        Path to the Wine binary used for control commands (`WALLPIPER_WINE_BIN`).
+        Normally derived from the Proton installation.
+      '';
+    };
+
+    captureRenderNode = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "226:1";
+      description = ''
+        DRM render node as `major:minor` for the renderer to use
+        (`WALLPIPER_CAPTURE_RENDER_NODE`). Auto-detected from the active
+        portal when unset.
+      '';
+    };
+
+    weUiScaleFactor = lib.mkOption {
+      type = lib.types.nullOr (lib.types.either lib.types.int (lib.types.either lib.types.float lib.types.str));
+      default = null;
+      example = 1.5;
+      description = ''
+        Forces a scale factor on Wallpaper Engine's properties panel
+        (`WALLPIPER_WE_UI_SCALE_FACTOR`).
+      '';
+    };
+
+    trayOpts = lib.mkOption {
+      type = lib.types.enum [ "native" "notray" "passthrough" ];
+      default = "native";
+      description = ''
+        How the Wallpaper Engine tray icon is translated
+        (`WALLPIPER_TRAY_OPTS`):
+        - `native`: over StatusNotifierItem/dbusmenu (supported by all portals)
+        - `notray`: no tray icon
+        - `passthrough`: legacy XEmbed tray icon
+      '';
+    };
+
+    extraEnvironment = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = { WALLPIPER_DEBUG = "1"; };
+      description = "Extra environment variables passed to the wallpiperd user service.";
+    };
+
+    systemd.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Run wallpiperd as a systemd user service in the graphical session.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable (lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = cfg.portal != null;
+          message = "services.wallpiper.portal must be set to one of: ${lib.concatStringsSep ", " portalNames}.";
+        }
+      ];
+    }
+
+    (lib.mkIf (cfg.portal != null) {
+      environment.systemPackages = [ package ];
+
+      services.desktopManager.gnome.sessionPath = lib.mkIf (cfg.portal == "gnome") [ package ];
+
+      systemd.user.services.wallpiper = lib.mkIf cfg.systemd.enable {
+        description = "Wallpiper daemon";
+        wantedBy = [ "graphical-session.target" ];
+        partOf = [ "graphical-session.target" ];
+        after = [ "graphical-session.target" ];
+        path = [ pkgs.fontconfig ];
+        environment = baseEnv;
+        serviceConfig = {
+          Type = "simple";
+          ExecStart = "${package}/bin/wallpiperd";
+          Restart = "on-failure";
+          RestartSec = 2;
+        };
+        unitConfig.StartLimitIntervalSec = 0;
+      };
+    })
+  ]);
+}
