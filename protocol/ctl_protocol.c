@@ -23,6 +23,7 @@
 
 #include "wallpiper/ctl_protocol.h"
 #include "wallpiper/protocol.h"
+#include "wallpiper/verbose.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -297,25 +298,37 @@ bool wp_send_ctl_request(const char *portal_name, wp_ctl_request_t request,
                          wp_ctl_response_t *out) {
   char path[256];
   if (!wp_ctl_socket_path(portal_name, path, sizeof(path))) {
+    WP_VERBOSE("ctl", "%s: could not resolve ctl socket path", portal_name);
     return false;
   }
 
+  WP_VERBOSE("ctl", "%s: connecting to %s", portal_name, path);
   int sock = connect_unix_stream(path);
   if (sock < 0) {
+    WP_VERBOSE("ctl", "%s: connect(%s) failed: %s", portal_name, path,
+               strerror(errno));
     return false;
   }
   if (!set_timeouts(sock, 3, 1)) {
+    WP_VERBOSE("ctl", "%s: set_timeouts failed: %s", portal_name,
+               strerror(errno));
     close(sock);
     return false;
   }
 
   char req_line[32];
   if (!wp_ctl_request_encode(request, req_line, sizeof(req_line))) {
+    WP_VERBOSE("ctl", "%s: failed to encode request %d", portal_name,
+               (int)request);
     close(sock);
     return false;
   }
   size_t req_len = strlen(req_line);
+  WP_VERBOSE("ctl", "%s: request %.*s", portal_name, (int)req_len - 1,
+             req_line);
   if (write(sock, req_line, req_len) != (ssize_t)req_len) {
+    WP_VERBOSE("ctl", "%s: write request failed: %s", portal_name,
+               strerror(errno));
     close(sock);
     return false;
   }
@@ -324,24 +337,42 @@ bool wp_send_ctl_request(const char *portal_name, wp_ctl_request_t request,
   bool got_line = read_line(sock, resp_line, sizeof(resp_line));
   close(sock);
   if (!got_line) {
+    WP_VERBOSE("ctl", "%s: no response line (timeout or closed socket)",
+               portal_name);
     return false;
   }
+  WP_VERBOSE("ctl", "%s: response %.*s", portal_name,
+             (int)strcspn(resp_line, "\r\n"), resp_line);
 
-  return wp_ctl_response_parse(resp_line, out);
+  bool parsed = wp_ctl_response_parse(resp_line, out);
+  if (!parsed) {
+    WP_VERBOSE("ctl", "%s: failed to parse response", portal_name);
+  } else {
+    WP_VERBOSE("ctl", "%s: parsed response tag=%d err=\"%s\"", portal_name,
+               (int)out->tag, out->err);
+  }
+  return parsed;
 }
 
 bool wp_send_ctl_capture_request(const char *portal_name, uint32_t channel,
                                  const char *path, wp_ctl_response_t *out) {
   char sock_path[256];
   if (!wp_ctl_socket_path(portal_name, sock_path, sizeof(sock_path))) {
+    WP_VERBOSE("ctl", "%s: could not resolve ctl socket path", portal_name);
     return false;
   }
 
+  WP_VERBOSE("ctl", "%s: connecting to %s for CAPTURE", portal_name,
+             sock_path);
   int sock = connect_unix_stream(sock_path);
   if (sock < 0) {
+    WP_VERBOSE("ctl", "%s: connect(%s) failed: %s", portal_name, sock_path,
+               strerror(errno));
     return false;
   }
   if (!set_timeouts(sock, 10, 1)) {
+    WP_VERBOSE("ctl", "%s: set_timeouts failed: %s", portal_name,
+               strerror(errno));
     close(sock);
     return false;
   }
@@ -349,11 +380,16 @@ bool wp_send_ctl_capture_request(const char *portal_name, uint32_t channel,
   char req_line[WP_CTL_CAPTURE_PATH_MAX + 32];
   if (!wp_ctl_request_encode_capture(channel, path, req_line,
                                      sizeof(req_line))) {
+    WP_VERBOSE("ctl", "%s: failed to encode capture request", portal_name);
     close(sock);
     return false;
   }
   size_t req_len = strlen(req_line);
+  WP_VERBOSE("ctl", "%s: request %.*s", portal_name, (int)req_len - 1,
+             req_line);
   if (write(sock, req_line, req_len) != (ssize_t)req_len) {
+    WP_VERBOSE("ctl", "%s: write capture request failed: %s", portal_name,
+               strerror(errno));
     close(sock);
     return false;
   }
@@ -362,10 +398,20 @@ bool wp_send_ctl_capture_request(const char *portal_name, uint32_t channel,
   bool got_line = read_line(sock, resp_line, sizeof(resp_line));
   close(sock);
   if (!got_line) {
+    WP_VERBOSE("ctl", "%s: no capture response line", portal_name);
     return false;
   }
+  WP_VERBOSE("ctl", "%s: response %.*s", portal_name,
+             (int)strcspn(resp_line, "\r\n"), resp_line);
 
-  return wp_ctl_response_parse(resp_line, out);
+  bool parsed = wp_ctl_response_parse(resp_line, out);
+  if (!parsed) {
+    WP_VERBOSE("ctl", "%s: failed to parse capture response", portal_name);
+  } else {
+    WP_VERBOSE("ctl", "%s: parsed capture response tag=%d err=\"%s\"",
+               portal_name, (int)out->tag, out->err);
+  }
+  return parsed;
 }
 
 #define WP_CTL_MAX_PENDING_LINE 512
@@ -402,17 +448,22 @@ static void *ctl_listener_thread_main(void *arg) {
       if (errno == EINTR) {
         continue;
       }
+      WP_VERBOSE("ctl", "listener accept failed: %s", strerror(errno));
       break;
     }
 
     char line[WP_CTL_MAX_PENDING_LINE];
     if (!read_line(conn, line, sizeof(line))) {
+      WP_VERBOSE("ctl", "listener: connection closed with no request");
       close(conn);
       continue;
     }
+    WP_VERBOSE("ctl", "listener: request %.*s",
+               (int)strcspn(line, "\r\n"), line);
 
     wp_ctl_request_t request;
     if (!wp_ctl_request_parse(line, &request)) {
+      WP_VERBOSE("ctl", "listener: unrecognized command");
       wp_ctl_response_t err = {.tag = WP_CTL_RESPONSE_ERR};
       snprintf(err.err, sizeof(err.err), "%s", "unrecognized command");
       char resp[64];
@@ -429,6 +480,7 @@ static void *ctl_listener_thread_main(void *arg) {
     if (request == WP_CTL_REQUEST_CAPTURE &&
         !wp_ctl_capture_args_parse(line, &capture_channel, capture_path,
                                    sizeof(capture_path))) {
+      WP_VERBOSE("ctl", "listener: malformed capture request");
       wp_ctl_response_t err = {.tag = WP_CTL_RESPONSE_ERR};
       snprintf(err.err, sizeof(err.err), "%s", "malformed capture request");
       char resp[64];
@@ -437,6 +489,10 @@ static void *ctl_listener_thread_main(void *arg) {
       }
       close(conn);
       continue;
+    }
+    if (request == WP_CTL_REQUEST_CAPTURE) {
+      WP_VERBOSE("ctl", "listener: capture channel=%u path=%s",
+                 capture_channel, capture_path);
     }
 
     wp_ctl_response_t response;
@@ -469,6 +525,8 @@ static void *ctl_listener_thread_main(void *arg) {
       if (listener->has_reply) {
         response = listener->pending_reply;
       } else {
+        WP_VERBOSE("ctl", "listener: timed out waiting for portal reply "
+                   "(request=%d)", (int)request);
         memset(&response, 0, sizeof(response));
         response.tag = WP_CTL_RESPONSE_ERR;
         snprintf(response.err, sizeof(response.err), "%s",
@@ -481,6 +539,8 @@ static void *ctl_listener_thread_main(void *arg) {
 
     char resp[512];
     if (wp_ctl_response_encode(&response, resp, sizeof(resp))) {
+      WP_VERBOSE("ctl", "listener: response %.*s",
+                 (int)strcspn(resp, "\r\n"), resp);
       write(conn, resp, strlen(resp));
     }
     close(conn);
@@ -494,6 +554,8 @@ wp_ctl_listener_t *wp_ctl_listener_start(const char *portal_name,
                                          void *cursor_ctx) {
   char path[256];
   if (!wp_ctl_socket_path(portal_name, path, sizeof(path))) {
+    WP_VERBOSE("ctl", "listener: could not resolve ctl socket path for %s",
+               portal_name);
     return NULL;
   }
 
@@ -501,6 +563,7 @@ wp_ctl_listener_t *wp_ctl_listener_start(const char *portal_name,
 
   int sock = socket(AF_UNIX, SOCK_STREAM, 0);
   if (sock < 0) {
+    WP_VERBOSE("ctl", "listener: socket() failed: %s", strerror(errno));
     return NULL;
   }
 
@@ -509,19 +572,23 @@ wp_ctl_listener_t *wp_ctl_listener_start(const char *portal_name,
   addr.sun_family = AF_UNIX;
   size_t path_len = strlen(path);
   if (path_len >= sizeof(addr.sun_path)) {
+    WP_VERBOSE("ctl", "listener: socket path too long: %s", path);
     close(sock);
     return NULL;
   }
   memcpy(addr.sun_path, path, path_len);
 
   if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    WP_VERBOSE("ctl", "listener: bind(%s) failed: %s", path, strerror(errno));
     close(sock);
     return NULL;
   }
   if (listen(sock, 8) < 0) {
+    WP_VERBOSE("ctl", "listener: listen(%s) failed: %s", path, strerror(errno));
     close(sock);
     return NULL;
   }
+  WP_VERBOSE("ctl", "listener: listening on %s", path);
 
   wp_ctl_listener_t *listener = calloc(1, sizeof(wp_ctl_listener_t));
   if (!listener) {
@@ -538,6 +605,7 @@ wp_ctl_listener_t *wp_ctl_listener_start(const char *portal_name,
 
   if (pthread_create(&listener->thread, NULL, ctl_listener_thread_main,
                      listener) != 0) {
+    WP_VERBOSE("ctl", "listener: pthread_create failed");
     close(sock);
     pthread_mutex_destroy(&listener->mutex);
     pthread_cond_destroy(&listener->cond);

@@ -30,6 +30,8 @@
 
 #include <unistd.h>
 
+#include <wallpiper/verbose.h>
+
 #ifndef VK_EXT_physical_device_drm
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT                   \
   ((VkStructureType)1000353000)
@@ -64,11 +66,17 @@ bool VulkanDmabufImporter::ensureBound(QQuickWindow *window) {
     return true;
   }
   if (!window) {
+    WP_VERBOSE("kde-vk", "ensureBound: no window");
     return false;
   }
+  WP_VERBOSE("kde-vk", "binding Vulkan dmabuf importer to window %p",
+             static_cast<void *>(window));
 
   auto *rif = window->rendererInterface();
   if (!rif || rif->graphicsApi() != QSGRendererInterface::Vulkan) {
+    WP_VERBOSE("kde-vk", "scenegraph is not Vulkan RHI (graphicsApi=%d)",
+               rif ? static_cast<int>(rif->graphicsApi())
+                   : static_cast<int>(QSGRendererInterface::Unknown));
     if (!m_loggedUnsupported) {
       qWarning() << "[vulkan] Qt Quick scenegraph is not on the Vulkan RHI "
                     "backend (graphicsApi ="
@@ -81,9 +89,13 @@ bool VulkanDmabufImporter::ensureBound(QQuickWindow *window) {
 
   QVulkanInstance *qvkInst = window->vulkanInstance();
   if (!qvkInst || !qvkInst->isValid()) {
+    WP_VERBOSE("kde-vk", "no valid QVulkanInstance on window");
     qWarning() << "[vulkan] no valid QVulkanInstance on window";
     return false;
   }
+  WP_VERBOSE("kde-vk", "QVulkanInstance=%p valid, extensions=%d",
+             static_cast<void *>(qvkInst),
+             static_cast<int>(qvkInst->supportedExtensions().size()));
 
   auto *pInstance = static_cast<VkInstance *>(
       rif->getResource(window, QSGRendererInterface::VulkanInstanceResource));
@@ -97,6 +109,11 @@ bool VulkanDmabufImporter::ensureBound(QQuickWindow *window) {
       rif->getResource(window, QSGRendererInterface::CommandQueueResource));
 
   if (!pInstance || !pPhysicalDevice || !pDevice || !pQueue) {
+    WP_VERBOSE("kde-vk", "Vulkan RHI resources missing: instance=%p "
+               "physicalDevice=%p device=%p queue=%p",
+               static_cast<void *>(pInstance),
+               static_cast<void *>(pPhysicalDevice),
+               static_cast<void *>(pDevice), static_cast<void *>(pQueue));
     qWarning() << "[vulkan] Vulkan API but missing Qt RHI resources"
                << "(instance=" << static_cast<void *>(pInstance)
                << "physicalDevice=" << static_cast<void *>(pPhysicalDevice)
@@ -119,13 +136,17 @@ bool VulkanDmabufImporter::ensureBound(QQuickWindow *window) {
   }
 
   if (!resolveFunctions()) {
+    WP_VERBOSE("kde-vk", "resolveFunctions failed");
     return false;
   }
   if (!createCommandObjects()) {
+    WP_VERBOSE("kde-vk", "createCommandObjects failed");
     return false;
   }
 
   m_bound = true;
+  WP_VERBOSE("kde-vk", "Vulkan dmabuf importer bound: device=%p queue "
+             "family=%u", static_cast<void *>(m_device), m_queueFamilyIndex);
   qInfo() << "[vulkan] bound Vulkan dmabuf importer, device"
           << static_cast<void *>(m_device) << "queue family"
           << m_queueFamilyIndex;
@@ -673,8 +694,13 @@ void VulkanDmabufImporter::destroyImport(Import &import) const {
 bool VulkanDmabufImporter::queryRenderNode(uint32_t *major,
                                            uint32_t *minor) const {
   if (!m_bound || !m_vkGetPhysicalDeviceProperties2) {
+    WP_VERBOSE("kde-vk", "Vulkan render-node query unavailable: bound=%d "
+               "vkGetPhysicalDeviceProperties2=%p", m_bound ? 1 : 0,
+               reinterpret_cast<void *>(m_vkGetPhysicalDeviceProperties2));
     return false;
   }
+  WP_VERBOSE("kde-vk", "querying physical device %p for DRM properties",
+             static_cast<void *>(m_physicalDevice));
 
   VkPhysicalDeviceDrmPropertiesEXT drm{};
   drm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
@@ -683,11 +709,21 @@ bool VulkanDmabufImporter::queryRenderNode(uint32_t *major,
   props2.pNext = &drm;
 
   m_vkGetPhysicalDeviceProperties2(m_physicalDevice, &props2);
+  WP_VERBOSE("kde-vk", "DRM properties: hasPrimary=%u hasRender=%u "
+             "primary=%lld:%lld render=%lld:%lld",
+             static_cast<unsigned>(drm.hasPrimary),
+             static_cast<unsigned>(drm.hasRender),
+             static_cast<long long>(drm.primaryMajor),
+             static_cast<long long>(drm.primaryMinor),
+             static_cast<long long>(drm.renderMajor),
+             static_cast<long long>(drm.renderMinor));
   if (!drm.hasRender) {
+    WP_VERBOSE("kde-vk", "VK_EXT_physical_device_drm reported no render node");
     return false;
   }
   *major = static_cast<uint32_t>(drm.renderMajor);
   *minor = static_cast<uint32_t>(drm.renderMinor);
+  WP_VERBOSE("kde-vk", "Vulkan render node -> %u:%u", *major, *minor);
   return true;
 }
 

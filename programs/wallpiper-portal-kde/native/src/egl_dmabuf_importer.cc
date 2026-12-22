@@ -36,7 +36,12 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
+
 #include <linux/dma-buf.h>
+
+#include <wallpiper/verbose.h>
 
 #ifndef EGL_DEVICE_EXT
 #define EGL_DEVICE_EXT 0x322C
@@ -80,11 +85,17 @@ bool EglDmabufImporter::ensureBound(QQuickWindow *window) {
     return true;
   }
   if (!window) {
+    WP_VERBOSE("kde-egl", "ensureBound: no window");
     return false;
   }
+  WP_VERBOSE("kde-egl", "binding EGL dmabuf importer to window %p",
+             static_cast<void *>(window));
 
   auto *rif = window->rendererInterface();
   if (!rif || rif->graphicsApi() != QSGRendererInterface::OpenGL) {
+    WP_VERBOSE("kde-egl", "scenegraph is not OpenGL RHI (graphicsApi=%d)",
+               rif ? static_cast<int>(rif->graphicsApi())
+                   : static_cast<int>(QSGRendererInterface::Unknown));
     if (!m_loggedUnsupported) {
       qWarning() << "[egl] Qt Quick scenegraph is not on the OpenGL RHI "
                     "backend (graphicsApi ="
@@ -102,20 +113,24 @@ bool EglDmabufImporter::ensureBound(QQuickWindow *window) {
   auto *ctx = reinterpret_cast<QOpenGLContext *>(
       rif->getResource(window, QSGRendererInterface::OpenGLContextResource));
   if (!ctx) {
+    WP_VERBOSE("kde-egl", "no QOpenGLContext available from scenegraph");
     qWarning() << "[egl] no QOpenGLContext available from the scenegraph";
     return false;
   }
 
   auto *eglIface = ctx->nativeInterface<QNativeInterface::QEGLContext>();
   if (!eglIface) {
+    WP_VERBOSE("kde-egl", "QOpenGLContext has no QEGLContext native interface");
     qWarning() << "[egl] QOpenGLContext has no QEGLContext native interface "
                   "(not running on EGL?)";
     return false;
   }
 
   EGLDisplay display = eglIface->display();
+  WP_VERBOSE("kde-egl", "QEGLContext display=%p", static_cast<void *>(display));
   auto proc = ctx->getProcAddress("glEGLImageTargetTexture2DOES");
   if (!proc) {
+    WP_VERBOSE("kde-egl", "glEGLImageTargetTexture2DOES not available");
     qWarning() << "[egl] glEGLImageTargetTexture2DOES not available "
                   "(GL_OES_EGL_image_external unsupported?)";
     return false;
@@ -131,10 +146,17 @@ bool EglDmabufImporter::ensureBound(QQuickWindow *window) {
   m_eglClientWaitSyncKHR = reinterpret_cast<EglClientWaitSyncKHRFn>(
       eglGetProcAddress("eglClientWaitSyncKHR"));
   if (!m_eglCreateSyncKHR || !m_eglDestroySyncKHR || !m_eglClientWaitSyncKHR) {
+    WP_VERBOSE("kde-egl", "EGL fence sync functions unavailable "
+               "(create=%p destroy=%p wait=%p)",
+               reinterpret_cast<void *>(m_eglCreateSyncKHR),
+               reinterpret_cast<void *>(m_eglDestroySyncKHR),
+               reinterpret_cast<void *>(m_eglClientWaitSyncKHR));
     qWarning() << "[egl] EGL_KHR_fence_sync / EGL_ANDROID_native_fence_sync "
                   "not available, "
                   "dmabuf frames will not be explicitly synchronized";
   }
+  WP_VERBOSE("kde-egl", "EGL dmabuf importer bound: display=%p",
+             static_cast<void *>(m_display));
   qInfo() << "[egl] bound EGL dmabuf importer, display" << m_display;
   return true;
 }
@@ -146,11 +168,18 @@ EglDmabufImporter::importDmabuf(int width, int height, uint32_t stride,
   const FdCloser fdCloser{fd};
 
   if (!isBound()) {
+    WP_VERBOSE("kde-egl", "importDmabuf called before importer bound");
     return std::nullopt;
   }
 
   const auto modifierLo = static_cast<EGLAttrib>(modifier & 0xffffffffu);
   const auto modifierHi = static_cast<EGLAttrib>(modifier >> 32);
+
+  WP_VERBOSE("kde-egl", "importing dmabuf %dx%d fd=%d stride=%u "
+             "fourcc=0x%08x modifier=0x%llx display=%p",
+             width, height, fd, stride, drmFourcc,
+             static_cast<unsigned long long>(modifier),
+             static_cast<void *>(m_display));
 
   const EGLAttrib attribs[] = {
       EGL_WIDTH,
@@ -175,10 +204,13 @@ EglDmabufImporter::importDmabuf(int width, int height, uint32_t stride,
   EGLImage image = eglCreateImage(m_display, EGL_NO_CONTEXT,
                                   EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
   if (image == EGL_NO_IMAGE) {
+    EGLint eglErr = eglGetError();
+    WP_VERBOSE("kde-egl", "eglCreateImage failed: 0x%x", eglErr);
     qWarning() << "[egl] eglCreateImage failed, EGL error" << Qt::hex
-               << eglGetError();
+               << eglErr;
     return std::nullopt;
   }
+  WP_VERBOSE("kde-egl", "EGL image created: %p", static_cast<void *>(image));
 
   auto *ctx = QOpenGLContext::currentContext();
   if (!ctx) {
@@ -311,8 +343,11 @@ bool EglDmabufImporter::waitForSyncFd(int syncFd) const {
 bool EglDmabufImporter::queryRenderNode(uint32_t *major,
                                         uint32_t *minor) const {
   if (!isBound()) {
+    WP_VERBOSE("kde-egl", "EGL render-node query skipped: importer not bound");
     return false;
   }
+  WP_VERBOSE("kde-egl", "querying EGL display %p for render node",
+             static_cast<void *>(m_display));
 
   using EglQueryDisplayAttribEXTFn = EGLBoolean (*)(EGLDisplay, EGLint,
                                                     EGLAttrib *);
@@ -322,30 +357,49 @@ bool EglDmabufImporter::queryRenderNode(uint32_t *major,
       eglGetProcAddress("eglQueryDisplayAttribEXT"));
   auto queryDeviceString = reinterpret_cast<EglQueryDeviceStringEXTFn>(
       eglGetProcAddress("eglQueryDeviceStringEXT"));
+  WP_VERBOSE("kde-egl", "eglQueryDisplayAttribEXT=%p "
+             "eglQueryDeviceStringEXT=%p",
+             reinterpret_cast<void *>(queryDisplayAttrib),
+             reinterpret_cast<void *>(queryDeviceString));
   if (!queryDisplayAttrib || !queryDeviceString) {
+    WP_VERBOSE("kde-egl", "EGL device query extensions unavailable");
     return false;
   }
 
   EGLAttrib deviceAttrib = 0;
   if (!queryDisplayAttrib(m_display, EGL_DEVICE_EXT, &deviceAttrib)) {
+    WP_VERBOSE("kde-egl", "eglQueryDisplayAttribEXT(EGL_DEVICE_EXT) failed: "
+               "0x%x", eglGetError());
     return false;
   }
   auto device = reinterpret_cast<EGLDeviceEXT>(deviceAttrib);
+  if (!device) {
+    WP_VERBOSE("kde-egl", "EGL display reported no EGLDeviceEXT");
+    return false;
+  }
+  WP_VERBOSE("kde-egl", "EGL device=%p", static_cast<void *>(device));
 
   const char *path = queryDeviceString(device, EGL_DRM_RENDER_NODE_FILE_EXT);
+  WP_VERBOSE("kde-egl", "EGL_DRM_RENDER_NODE_FILE_EXT path=%s",
+             path ? path : "<none>");
   if (!path) {
     path = queryDeviceString(device, EGL_DRM_DEVICE_FILE_EXT);
+    WP_VERBOSE("kde-egl", "EGL_DRM_DEVICE_FILE_EXT path=%s",
+               path ? path : "<none>");
   }
   if (!path) {
+    WP_VERBOSE("kde-egl", "EGL device has no DRM render/device path");
     return false;
   }
 
   struct stat st{};
   if (::stat(path, &st) != 0) {
+    WP_VERBOSE("kde-egl", "stat(%s) failed: %s", path, std::strerror(errno));
     return false;
   }
   *major = ::major(st.st_rdev);
   *minor = ::minor(st.st_rdev);
+  WP_VERBOSE("kde-egl", "EGL device path %s -> %u:%u", path, *major, *minor);
   return true;
 }
 

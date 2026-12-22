@@ -27,6 +27,7 @@
 #include "error.h"
 #include "monitor_geometry.h"
 
+#include <wallpiper/verbose.h>
 #include <wallpiper/vk_format.h>
 
 #include <errno.h>
@@ -378,9 +379,12 @@ static gboolean on_capture_socket_readable(gint fd, GIOCondition condition,
 
 gboolean wallpiper_capture_listener_start(WallpiperPortalState *state,
                                           GError **error) {
+  WP_VERBOSE("gnome", "starting capture listener on %s",
+             WALLPIPER_CAPTURE_SOCKET_PATH);
   int capture_fd =
       socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   if (capture_fd < 0) {
+    WP_VERBOSE("gnome", "capture socket() failed: %s", g_strerror(errno));
     g_set_error(error, WALLPIPER_ERROR, 0, "capture socket() failed: %s",
                 g_strerror(errno));
     return FALSE;
@@ -394,6 +398,8 @@ gboolean wallpiper_capture_listener_start(WallpiperPortalState *state,
   g_strlcpy(addr.sun_path, WALLPIPER_CAPTURE_SOCKET_PATH,
             sizeof(addr.sun_path));
   if (bind(capture_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    WP_VERBOSE("gnome", "bind(%s) failed: %s", WALLPIPER_CAPTURE_SOCKET_PATH,
+               g_strerror(errno));
     g_set_error(error, WALLPIPER_ERROR, 0, "bind(%s) failed: %s",
                 WALLPIPER_CAPTURE_SOCKET_PATH, g_strerror(errno));
     close(capture_fd);
@@ -403,6 +409,7 @@ gboolean wallpiper_capture_listener_start(WallpiperPortalState *state,
   state->capture_socket_fd = capture_fd;
   state->capture_source_id =
       g_unix_fd_add(capture_fd, G_IO_IN, on_capture_socket_readable, state);
+  WP_VERBOSE("gnome", "capture listener ready: fd=%d", capture_fd);
 
   return TRUE;
 }

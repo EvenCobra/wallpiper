@@ -26,8 +26,13 @@
 
 #include <QDebug>
 
+#include <cerrno>
+#include <cstring>
+
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <wallpiper/verbose.h>
 
 namespace WallpiperKde {
 
@@ -57,15 +62,20 @@ void CaptureSocket::stop() {
 }
 
 void CaptureSocket::run() {
+  WP_VERBOSE("kde", "starting capture socket on %s",
+             WallpiperProtocol::kCaptureSocketPath);
   int sockFd =
       WallpiperProtocol::bindUnixDgram(WallpiperProtocol::kCaptureSocketPath);
   if (sockFd < 0) {
+    WP_VERBOSE("kde", "failed to bind capture socket %s: %s",
+               WallpiperProtocol::kCaptureSocketPath, std::strerror(errno));
     qWarning() << "[capture] failed to bind"
                << WallpiperProtocol::kCaptureSocketPath;
     m_running = false;
     return;
   }
   m_sockFd = sockFd;
+  WP_VERBOSE("kde", "capture socket ready: fd=%d", sockFd);
   qInfo() << "[capture] listening on" << WallpiperProtocol::kCaptureSocketPath
           << "(dgram)";
 
@@ -86,6 +96,11 @@ void CaptureSocket::run() {
     }
 
     if (const auto *buf = std::get_if<WallpiperProtocol::BufEvent>(&*event)) {
+      WP_VERBOSE("kde", "capture BUF slot=%u %ux%u format=%u stride=%u "
+                 "modifier=0x%llx geometry=%d (%d,%d)",
+                 buf->slot, buf->width, buf->height, buf->format, buf->stride,
+                 static_cast<unsigned long long>(buf->modifier),
+                 buf->hasGeometry ? 1 : 0, buf->geomX, buf->geomY);
       emit bufReceived(buf->slot, buf->width, buf->height, buf->format,
                        buf->stride, buf->modifier, buf->hasGeometry,
                        buf->geomX, buf->geomY, buf->fd, buf->syncFd);

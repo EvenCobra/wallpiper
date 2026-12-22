@@ -43,10 +43,58 @@
 #include "wallpiper/fsutil.h"
 #include "wallpiper/protocol.h"
 #include "wallpiper/steam_paths.h"
+#include "wallpiper/verbose.h"
 
 static bool daemon_command_handler(const char *const *args, size_t arg_count,
                                    char *err_out, size_t err_out_len) {
   return wp_commands_dispatch(args, arg_count, err_out, err_out_len);
+}
+
+static const char *env_or_unset(const char *name) {
+  const char *value = getenv(name);
+  return (value && value[0]) ? value : "<unset>";
+}
+
+static void verbose_log_environment(void) {
+  if (!wp_verbose_enabled()) {
+    return;
+  }
+
+  WP_VERBOSE("daemon", "verbose logging enabled (WALLPIPER_DEBUG=1)");
+  static const char *const names[] = {
+      "WALLPIPER_PORTAL",
+      "WALLPIPER_TEMP_DIR",
+      "WALLPIPER_RUNTIME_DIR",
+      "WALLPIPER_CAPTURE_RENDER_NODE",
+      "WALLPIPER_STEAM_ROOT",
+      "WALLPIPER_WE_EXE",
+      "WALLPIPER_PROTON_BIN",
+      "WALLPIPER_WINE_BIN",
+      "WALLPIPER_TRAY_OPTS",
+      "WALLPIPER_WE_UI_SCALE_FACTOR",
+      "WAYLAND_DISPLAY",
+      "XDG_RUNTIME_DIR",
+      "XDG_CURRENT_DESKTOP",
+      "HYPRLAND_INSTANCE_SIGNATURE",
+  };
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    WP_VERBOSE("daemon", "env %s=%s", names[i], env_or_unset(names[i]));
+  }
+
+  char path[512];
+  if (wp_temp_dir(path, sizeof(path))) {
+    WP_VERBOSE("daemon", "resolved temp dir: %s", path);
+  } else {
+    WP_VERBOSE("daemon", "failed to resolve temp dir");
+  }
+  if (wp_runtime_dir(path, sizeof(path))) {
+    WP_VERBOSE("daemon", "resolved runtime dir: %s", path);
+  } else {
+    WP_VERBOSE("daemon", "failed to resolve runtime dir");
+  }
+  if (wp_daemon_ctl_socket_path(path, sizeof(path))) {
+    WP_VERBOSE("daemon", "resolved daemon ctl socket: %s", path);
+  }
 }
 
 static void *readiness_wait_thread_main(void *arg) {
@@ -154,6 +202,8 @@ static void *daemon_ctl_listener_thread_main(void *arg) {
       }
     }
 
+    WP_VERBOSE("daemon-ctl", "request line: %s", line);
+
     char resp[512];
     char err[400];
     bool ok;
@@ -169,6 +219,7 @@ static void *daemon_ctl_listener_thread_main(void *arg) {
     } else {
       wp_daemon_ctl_encode_err(err, resp, sizeof(resp));
     }
+    WP_VERBOSE("daemon-ctl", "response: %s", resp);
     write(conn, resp, strlen(resp));
     close(conn);
   }
@@ -241,11 +292,21 @@ static void print_help(void) {
       "                      appears if your desktop runs a legacy tray "
       "host.\n"
       "\n"
+      "  WALLPIPER_DEBUG\n"
+      "      default: unset (off)\n"
+      "      brief:   Set to 1 to enable verbose diagnostics on stderr "
+      "(journal\n"
+      "               for wallpiperd, or the portal log for spawned "
+      "portals).\n"
+      "               GNOME Shell / Plasma must also have it in their own\n"
+      "               environment for the gnome/kde portal diagnostics.\n"
+      "\n"
       "Use `wallpiperctl` to control a running daemon.\n");
 }
 
 static void run(void) {
   printf("wallpiperd starting\n");
+  verbose_log_environment();
 
   wp_ignore_sigpipe();
   wp_reap_children_forever();

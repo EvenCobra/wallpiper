@@ -31,6 +31,8 @@
 #include "portal_state.h"
 #include "protocol.h"
 
+#include <wallpiper/verbose.h>
+
 static WallpiperPortalState *portal_state = NULL;
 
 static void on_monitors_changed(MetaMonitorManager *manager,
@@ -70,7 +72,24 @@ static void on_monitors_changed(MetaMonitorManager *manager,
 
 gboolean wallpiper_portal_start(GObject *backend_obj, GObject *parent_obj,
                                 GObject *display_obj, GError **error) {
+  WP_VERBOSE("gnome", "portal start requested: backend=%p parent=%p display=%p",
+             (void *)backend_obj, (void *)parent_obj, (void *)display_obj);
+  WP_VERBOSE("gnome", "env WALLPIPER_DEBUG=%s "
+             "WALLPIPER_CAPTURE_RENDER_NODE=%s WAYLAND_DISPLAY=%s "
+             "XDG_RUNTIME_DIR=%s XDG_CURRENT_DESKTOP=%s",
+             g_getenv("WALLPIPER_DEBUG") ? g_getenv("WALLPIPER_DEBUG")
+                                         : "<unset>",
+             g_getenv("WALLPIPER_CAPTURE_RENDER_NODE")
+                 ? g_getenv("WALLPIPER_CAPTURE_RENDER_NODE")
+                 : "<unset>",
+             g_getenv("WAYLAND_DISPLAY") ? g_getenv("WAYLAND_DISPLAY")
+                                         : "<unset>",
+             g_getenv("XDG_RUNTIME_DIR") ? g_getenv("XDG_RUNTIME_DIR")
+                                         : "<unset>",
+             g_getenv("XDG_CURRENT_DESKTOP") ? g_getenv("XDG_CURRENT_DESKTOP")
+                                             : "<unset>");
   if (portal_state) {
+    WP_VERBOSE("gnome", "portal already running");
     g_set_error(error, WALLPIPER_ERROR, 0, "portal already running");
     return FALSE;
   }
@@ -96,9 +115,13 @@ gboolean wallpiper_portal_start(GObject *backend_obj, GObject *parent_obj,
   MetaBackend *backend = META_BACKEND(backend_obj);
   ClutterBackend *clutter_backend = meta_backend_get_clutter_backend(backend);
   CoglContext *cogl_context = clutter_backend_get_cogl_context(clutter_backend);
+  WP_VERBOSE("gnome", "clutter_backend=%p cogl_context=%p",
+             (void *)clutter_backend, (void *)cogl_context);
   EGLDisplay egl_display = cogl_context_get_egl_display(cogl_context);
+  WP_VERBOSE("gnome", "Mutter EGLDisplay=%p", (void *)egl_display);
 
   if (!egl_display) {
+    WP_VERBOSE("gnome", "could not get Mutter's EGLDisplay from Cogl");
     g_set_error(error, WALLPIPER_ERROR, 0,
                 "could not get Mutter's EGLDisplay from Cogl");
     return FALSE;
@@ -124,6 +147,8 @@ gboolean wallpiper_portal_start(GObject *backend_obj, GObject *parent_obj,
 
   MetaMonitorManager *monitor_manager =
       meta_backend_get_monitor_manager(backend);
+  WP_VERBOSE("gnome", "monitor_manager=%p parent_actor=%p",
+             (void *)monitor_manager, (void *)parent);
   if (monitor_manager) {
     state->monitors_changed_handler_id =
         g_signal_connect(monitor_manager, "monitors-changed",
@@ -134,12 +159,14 @@ gboolean wallpiper_portal_start(GObject *backend_obj, GObject *parent_obj,
   wallpiper_actor_stacking_connect(state);
 
   if (!wallpiper_capture_listener_start(state, error)) {
+    WP_VERBOSE("gnome", "capture listener start failed");
     wallpiper_actor_stacking_disconnect(state);
     g_free(state);
     return FALSE;
   }
 
   if (!wallpiper_ctl_listener_start(state, error)) {
+    WP_VERBOSE("gnome", "ctl listener start failed");
     wallpiper_capture_listener_stop(state);
     wallpiper_actor_stacking_disconnect(state);
     g_free(state);
@@ -148,6 +175,8 @@ gboolean wallpiper_portal_start(GObject *backend_obj, GObject *parent_obj,
 
   portal_state = state;
 
+  WP_VERBOSE("gnome", "portal started: capture=%s ctl=%s",
+             WALLPIPER_CAPTURE_SOCKET_PATH, WALLPIPER_CTL_SOCKET_PATH);
   g_message("wallpiper-gnome: portal started: capture socket %s, ctl socket %s",
             WALLPIPER_CAPTURE_SOCKET_PATH, WALLPIPER_CTL_SOCKET_PATH);
 
@@ -155,6 +184,7 @@ gboolean wallpiper_portal_start(GObject *backend_obj, GObject *parent_obj,
 }
 
 void wallpiper_portal_stop(void) {
+  WP_VERBOSE("gnome", "portal stop requested");
   if (!portal_state)
     return;
 

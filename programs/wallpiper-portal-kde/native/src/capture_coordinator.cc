@@ -40,6 +40,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 
@@ -47,6 +48,8 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
+
+#include <wallpiper/verbose.h>
 
 namespace WallpiperKde {
 
@@ -77,14 +80,20 @@ std::optional<std::pair<uint32_t, uint32_t>> envRenderNode() {
   char trailing = '\0';
   if (std::sscanf(value, "%u:%u%c", &parsed_major, &parsed_minor, &trailing) !=
       2) {
+    WP_VERBOSE("kde", "WALLPIPER_CAPTURE_RENDER_NODE=\"%s\" is not in "
+               "major:minor form; ignoring", value);
     return std::nullopt;
   }
+  WP_VERBOSE("kde", "using WALLPIPER_CAPTURE_RENDER_NODE=%s -> %u:%u", value,
+             parsed_major, parsed_minor);
   return std::make_pair(parsed_major, parsed_minor);
 }
 
 std::optional<std::pair<uint32_t, uint32_t>> scanRenderNode() {
+  WP_VERBOSE("kde", "falling back to /dev/dri render-node scan");
   DIR *dir = opendir("/dev/dri");
   if (!dir) {
+    WP_VERBOSE("kde", "opendir(/dev/dri) failed: %s", std::strerror(errno));
     return std::nullopt;
   }
   bool found = false;
@@ -98,6 +107,8 @@ std::optional<std::pair<uint32_t, uint32_t>> scanRenderNode() {
         entry->d_name[matchedLen] != '\0') {
       continue;
     }
+    WP_VERBOSE("kde", "render node candidate /dev/dri/%s (minor=%d)",
+               entry->d_name, minorValue);
     if (!found || minorValue < bestMinor) {
       int written = std::snprintf(bestPath, sizeof(bestPath),
                                   "/dev/dri/renderD%d", minorValue);
@@ -109,14 +120,20 @@ std::optional<std::pair<uint32_t, uint32_t>> scanRenderNode() {
   }
   closedir(dir);
   if (!found) {
+    WP_VERBOSE("kde", "no /dev/dri/renderD* nodes found");
     return std::nullopt;
   }
+  WP_VERBOSE("kde", "selected fallback render node %s", bestPath);
   struct stat st{};
   if (::stat(bestPath, &st) != 0) {
+    WP_VERBOSE("kde", "stat(%s) failed: %s", bestPath, std::strerror(errno));
     return std::nullopt;
   }
-  return std::make_pair(static_cast<uint32_t>(::major(st.st_rdev)),
-                        static_cast<uint32_t>(::minor(st.st_rdev)));
+  auto node = std::make_pair(static_cast<uint32_t>(::major(st.st_rdev)),
+                             static_cast<uint32_t>(::minor(st.st_rdev)));
+  WP_VERBOSE("kde", "fallback render node %s -> %u:%u", bestPath, node.first,
+             node.second);
+  return node;
 }
 
 /*
@@ -152,6 +169,16 @@ CaptureCoordinator::CaptureCoordinator(QObject *parent)
     : QObject(parent), m_captureSocket(new CaptureSocket(this)),
       m_ctlListener(new CtlListener(QStringLiteral("kde"), this)),
       m_cursorTimer(new QTimer(this)), m_pendingRetryTimer(new QTimer(this)) {
+  auto env = [](const char *name) {
+    const char *value = std::getenv(name);
+    return value ? value : "<unset>";
+  };
+  WP_VERBOSE("kde", "capture coordinator starting");
+  WP_VERBOSE("kde", "env WALLPIPER_DEBUG=%s WALLPIPER_CAPTURE_RENDER_NODE=%s "
+             "WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XDG_CURRENT_DESKTOP=%s",
+             env("WALLPIPER_DEBUG"), env("WALLPIPER_CAPTURE_RENDER_NODE"),
+             env("WAYLAND_DISPLAY"), env("XDG_RUNTIME_DIR"),
+             env("XDG_CURRENT_DESKTOP"));
   connect(m_captureSocket, &CaptureSocket::bufReceived, this,
           [this](quint32 slot, quint32 width, quint32 height, quint32 format,
                  quint32 stride, quint64 modifier, bool hasGeometry,
@@ -210,9 +237,15 @@ CaptureCoordinator::CaptureCoordinator(QObject *parent)
               if (m_primaryItem) {
                 uint32_t nodeMajor = 0, nodeMinor = 0;
                 if (m_primaryItem->queryRenderNode(&nodeMajor, &nodeMinor)) {
+                  WP_VERBOSE("kde", "primary item queryRenderNode -> %u:%u",
+                             nodeMajor, nodeMinor);
                   result = std::make_pair(nodeMajor, nodeMinor);
                   return;
                 }
+                WP_VERBOSE("kde", "primary item queryRenderNode failed");
+              } else {
+                WP_VERBOSE("kde", "no primary wallpaper item for render-node "
+                           "query");
               }
               result = scanRenderNode();
             },
@@ -521,6 +554,8 @@ void CaptureCoordinator::handleDetach() {
 
 bool CaptureCoordinator::captureChannel(uint32_t channel, const QString &path,
                                         QString &err) {
+  WP_VERBOSE("kde", "CAPTURE channel=%u path=%s", channel,
+             path.toUtf8().constData());
   struct BeginCaptureResult {
     std::mutex mutex;
     std::condition_variable cv;
@@ -548,6 +583,7 @@ bool CaptureCoordinator::captureChannel(uint32_t channel, const QString &path,
     std::unique_lock<std::mutex> lock(begin->mutex);
     if (!begin->cv.wait_for(lock, std::chrono::seconds(8),
                             [&] { return begin->done; })) {
+      WP_VERBOSE("kde", "CAPTURE channel=%u timed out starting", channel);
       err = QStringLiteral("timed out waiting for capture to start");
       return false;
     }
@@ -555,6 +591,8 @@ bool CaptureCoordinator::captureChannel(uint32_t channel, const QString &path,
   }
 
   if (!completion) {
+    WP_VERBOSE("kde", "CAPTURE channel=%u failed: no wallpaper item bound",
+               channel);
     err = QStringLiteral("no wallpaper item bound to channel %1").arg(channel);
     return false;
   }
@@ -563,9 +601,13 @@ bool CaptureCoordinator::captureChannel(uint32_t channel, const QString &path,
   bool signaled = completion->cv.wait_for(lock, std::chrono::seconds(8),
                                           [&] { return completion->done; });
   if (!signaled) {
+    WP_VERBOSE("kde", "CAPTURE channel=%u timed out waiting for completion",
+               channel);
     err = QStringLiteral("timed out waiting for capture");
     return false;
   }
+  WP_VERBOSE("kde", "CAPTURE channel=%u done ok=%d err=%s", channel,
+             completion->ok ? 1 : 0, completion->err.toUtf8().constData());
   err = completion->err;
   return completion->ok;
 }

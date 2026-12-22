@@ -24,6 +24,7 @@
 #include "egl_capture.h"
 #include "state_internal.h"
 
+#include <errno.h>
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
@@ -34,6 +35,8 @@
 #include <unistd.h>
 
 #include "stb_image_write.h"
+
+#include <wallpiper/verbose.h>
 
 void wp_wl_geometry_from_scale(int32_t x, int32_t y, uint32_t width,
                                uint32_t height, double scale,
@@ -53,7 +56,11 @@ void wp_wl_geometry_from_scale(int32_t x, int32_t y, uint32_t width,
 bool wp_wl_detect_geometry(wp_wl_try_geometry_fn try_fn,
                            wp_monitor_geometry_t *out) {
   for (int attempt = 1; attempt <= 3; attempt++) {
+    WP_VERBOSE("wl", "monitor detection attempt %d/3", attempt);
     if (try_fn(out)) {
+      WP_VERBOSE("wl", "monitor detection succeeded: x=%d y=%d %ux%u "
+                 "scale=%.4f", out->x, out->y, out->width, out->height,
+                 out->scale);
       return true;
     }
     printf("monitor detection attempt %d failed, retrying\n", attempt);
@@ -102,10 +109,34 @@ static void *wp_wl_capture_encode_and_reply(void *arg) {
   return NULL;
 }
 
+static const char *wl_request_name(wp_ctl_request_t request) {
+  switch (request) {
+  case WP_CTL_REQUEST_GEOMETRY:
+    return "GEOMETRY";
+  case WP_CTL_REQUEST_DETACH:
+    return "DETACH";
+  case WP_CTL_REQUEST_DEBUG_ON:
+    return "DEBUG_ON";
+  case WP_CTL_REQUEST_DEBUG_OFF:
+    return "DEBUG_OFF";
+  case WP_CTL_REQUEST_CURSOR_POS:
+    return "CURSOR_POS";
+  case WP_CTL_REQUEST_PING:
+    return "PING";
+  case WP_CTL_REQUEST_CAPTURE:
+    return "CAPTURE";
+  case WP_CTL_REQUEST_RENDER_NODE:
+    return "RENDER_NODE";
+  default:
+    return "<unknown>";
+  }
+}
+
 static void handle_ctl_request(wp_wl_state_t *state, wp_ctl_request_t request) {
   uint32_t generation = wp_ctl_listener_pending_generation(state->ctl_listener);
   wp_ctl_response_t response;
   memset(&response, 0, sizeof(response));
+  WP_VERBOSE("wl", "ctl request: %s", wl_request_name(request));
 
   switch (request) {
   case WP_CTL_REQUEST_GEOMETRY:
@@ -139,10 +170,13 @@ static void handle_ctl_request(wp_wl_state_t *state, wp_ctl_request_t request) {
     if (wp_wl_egl_render_node(&response.render_node_major,
                               &response.render_node_minor)) {
       response.tag = WP_CTL_RESPONSE_RENDER_NODE;
+      WP_VERBOSE("wl", "RENDER_NODE -> %u:%u", response.render_node_major,
+                 response.render_node_minor);
     } else {
       response.tag = WP_CTL_RESPONSE_ERR;
       snprintf(response.err, sizeof(response.err), "%s",
                "render node detection failed");
+      WP_VERBOSE("wl", "RENDER_NODE failed");
     }
     break;
   case WP_CTL_REQUEST_CAPTURE: {
@@ -150,12 +184,14 @@ static void handle_ctl_request(wp_wl_state_t *state, wp_ctl_request_t request) {
     char path[WP_CTL_CAPTURE_PATH_MAX];
     wp_ctl_listener_get_capture_request(state->ctl_listener, &generation,
                                         &channel, path, sizeof(path));
+    WP_VERBOSE("wl", "CAPTURE channel=%u path=%s", channel, path);
 
     uint8_t *pixels = NULL;
     int width = 0, height = 0;
     if (!wp_wl_egl_capture_readback(state, channel, &pixels, &width, &height,
                                     response.err, sizeof(response.err))) {
       response.tag = WP_CTL_RESPONSE_ERR;
+      WP_VERBOSE("wl", "CAPTURE readback failed: %s", response.err);
       break;
     }
 
@@ -194,11 +230,29 @@ static void handle_ctl_request(wp_wl_state_t *state, wp_ctl_request_t request) {
     break;
   }
 
+  WP_VERBOSE("wl", "ctl reply: tag=%d err=\"%s\"", (int)response.tag,
+             response.err);
   wp_ctl_listener_reply(state->ctl_listener, generation, &response);
 }
 
 void wp_wl_portal_run(const wp_wl_portal_config_t *config) {
   setvbuf(stdout, NULL, _IOLBF, 0);
+
+  WP_VERBOSE("wl", "portal name=%s", config->portal_name ? config->portal_name
+                                                         : "<null>");
+  WP_VERBOSE("wl", "env WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s "
+             "XDG_CURRENT_DESKTOP=%s HYPRLAND_INSTANCE_SIGNATURE=%s",
+             getenv("WAYLAND_DISPLAY") ? getenv("WAYLAND_DISPLAY") : "<unset>",
+             getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "<unset>",
+             getenv("XDG_CURRENT_DESKTOP") ? getenv("XDG_CURRENT_DESKTOP")
+                                           : "<unset>",
+             getenv("HYPRLAND_INSTANCE_SIGNATURE")
+                 ? getenv("HYPRLAND_INSTANCE_SIGNATURE")
+                 : "<unset>");
+  WP_VERBOSE("wl", "env WALLPIPER_CAPTURE_RENDER_NODE=%s",
+             getenv("WALLPIPER_CAPTURE_RENDER_NODE")
+                 ? getenv("WALLPIPER_CAPTURE_RENDER_NODE")
+                 : "<unset>");
 
   wp_wl_state_t state;
   memset(&state, 0, sizeof(state));
@@ -217,19 +271,28 @@ void wp_wl_portal_run(const wp_wl_portal_config_t *config) {
 
   state.display = wl_display_connect(NULL);
   if (!state.display) {
+    WP_VERBOSE("wl", "wl_display_connect failed: %s", strerror(errno));
     fprintf(stderr, "connect to wayland: failed\n");
     exit(1);
   }
+  WP_VERBOSE("wl", "connected to Wayland display: %p", (void *)state.display);
 
   wp_wl_bind_globals(&state);
 
   printf("bound %zu output(s); layer surfaces are created per-output as each "
          "one's geometry becomes known\n",
          state.output_count);
+  WP_VERBOSE("wl", "bound globals: compositor=%p layer_shell=%p dmabuf=%p "
+             "viewporter=%p shm=%p subcompositor=%p outputs=%zu",
+             (void *)state.compositor, (void *)state.layer_shell,
+             (void *)state.dmabuf, (void *)state.viewporter, (void *)state.shm,
+             (void *)state.subcompositor, state.output_count);
 
   state.capture_fd = wp_bind_capture_socket();
+  WP_VERBOSE("wl", "capture socket fd=%d", state.capture_fd);
   state.ctl_listener = wp_ctl_listener_start(
       config->portal_name, config->cursor_pos, config->cursor_ctx);
+  WP_VERBOSE("wl", "ctl listener=%p", (void *)state.ctl_listener);
 
   for (;;) {
     wl_display_dispatch_pending(state.display);

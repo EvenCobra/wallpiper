@@ -25,6 +25,7 @@
 
 #include "capture_coordinator.h"
 
+#include <wallpiper/verbose.h>
 #include <wallpiper/vk_format.h>
 
 #include <QDateTime>
@@ -369,11 +370,24 @@ WallpaperCaptureItem::currentGeometry() const {
 bool WallpaperCaptureItem::queryRenderNode(uint32_t *major,
                                            uint32_t *minor) const {
   if (m_backend == Backend::Vulkan) {
-    return m_vkImporter.queryRenderNode(major, minor);
+    WP_VERBOSE("kde", "queryRenderNode via Vulkan importer");
+    if (m_vkImporter.queryRenderNode(major, minor)) {
+      WP_VERBOSE("kde", "Vulkan queryRenderNode -> %u:%u", *major, *minor);
+      return true;
+    }
+    WP_VERBOSE("kde", "Vulkan queryRenderNode returned no render node");
+    return false;
   }
   if (m_backend == Backend::Egl) {
-    return m_importer.queryRenderNode(major, minor);
+    WP_VERBOSE("kde", "queryRenderNode via EGL importer");
+    if (m_importer.queryRenderNode(major, minor)) {
+      WP_VERBOSE("kde", "EGL queryRenderNode -> %u:%u", *major, *minor);
+      return true;
+    }
+    WP_VERBOSE("kde", "EGL queryRenderNode returned no render node");
+    return false;
   }
+  WP_VERBOSE("kde", "queryRenderNode skipped: graphics backend not selected");
   return false;
 }
 
@@ -517,6 +531,10 @@ QSGNode *WallpaperCaptureItem::updatePaintNode(QSGNode *oldNode,
     } else if (api == QSGRendererInterface::Vulkan) {
       m_backend = Backend::Vulkan;
     }
+    WP_VERBOSE("kde", "Qt Quick scenegraph graphics API=%d -> backend=%s", api,
+               m_backend == Backend::Egl
+                   ? "OpenGL/EGL"
+                   : (m_backend == Backend::Vulkan ? "Vulkan" : "unsupported"));
   }
   if (win) {
     if (m_backend == Backend::Egl) {
@@ -707,9 +725,11 @@ QSGNode *WallpaperCaptureItem::updatePaintNode(QSGNode *oldNode,
     QString captureErr;
     QImage image;
     if (!captureAvailable && m_backend == Backend::Vulkan) {
+      WP_VERBOSE("kde", "CAPTURE failed: Vulkan backend unsupported");
       captureErr =
           QStringLiteral("capture is not supported on the Vulkan backend yet");
     } else if (!captureAvailable) {
+      WP_VERBOSE("kde", "CAPTURE failed: no active wallpaper frame");
       captureErr = QStringLiteral("no active wallpaper frame to capture");
     } else if (auto *ctx = QOpenGLContext::currentContext()) {
       auto *gl = ctx->extraFunctions();
@@ -722,11 +742,15 @@ QSGNode *WallpaperCaptureItem::updatePaintNode(QSGNode *oldNode,
       gl->glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
       image = image.mirrored(false, true);
       ok = true;
+      WP_VERBOSE("kde", "CAPTURE readback %dx%d", captureWidth, captureHeight);
     } else {
+      WP_VERBOSE("kde", "CAPTURE failed: no OpenGL context on render thread");
       captureErr = QStringLiteral("no OpenGL context on render thread");
     }
 
     if (ok) {
+      WP_VERBOSE("kde", "CAPTURE saving PNG to %s",
+                 capturePath.toUtf8().constData());
       std::thread([image, capturePath, completion]() mutable {
         bool saved = image.save(capturePath, "PNG");
         QString err;

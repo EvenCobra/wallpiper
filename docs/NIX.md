@@ -75,6 +75,7 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 | `services.wallpiper.captureRenderNode` | `WALLPIPER_CAPTURE_RENDER_NODE` | unset | DRM render node as `major:minor`. |
 | `services.wallpiper.weUiScaleFactor` | `WALLPIPER_WE_UI_SCALE_FACTOR` | unset | Integer, float, or string. |
 | `services.wallpiper.trayOpts` | `WALLPIPER_TRAY_OPTS` | `native` | `native`, `notray`, or `passthrough`. |
+| `services.wallpiper.debug` | `WALLPIPER_DEBUG` | `false` | Sets `WALLPIPER_DEBUG=1` on the wallpiperd service for verbose diagnostics. |
 | `services.wallpiper.extraEnvironment` | – | `{}` | Extra environment variables for the service. |
 | `services.wallpiper.systemd.enable` | – | `true` | Set to `false` to only install the package and manage the daemon yourself. |
 
@@ -90,10 +91,22 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 
   The derivation patches the extension `shell-version` and the mutter
   pkg-config API version to match the nixpkgs GNOME release.
+
+  The GNOME portal runs inside `gnome-shell`, so it does not inherit the
+  `wallpiperd` service environment. For verbose diagnostics of the GNOME
+  portal, set `WALLPIPER_DEBUG=1` in the GNOME session environment (for
+  example `~/.config/environment.d/90-wallpiper.conf`), log out and back in,
+  then check the user journal for `gnome-shell`.
 - **KDE:** The QML plugin is installed to the Qt 6 QML import path and the
   Plasma wallpaper package to `share/plasma/wallpapers/dev.wallpiper.kde`.
   Select **Wallpiper** from System Settings → Wallpaper → Wallpaper type and
   restart plasmashell (or log out and back in).
+
+  The KDE portal runs inside `plasmashell`, so it does not inherit the
+  `wallpiperd` service environment. For verbose diagnostics of the KDE
+  portal, set `WALLPIPER_DEBUG=1` in the Plasma session environment (for
+  example `~/.config/plasma-workspace/env/wallpiper.sh`), log out and back in,
+  then check the user journal for `plasmashell`.
 - **Hyprland / Sway / COSMIC / i3:** No extra desktop plugin is needed; set
   `services.wallpiper.portal` to the matching compositor.
 

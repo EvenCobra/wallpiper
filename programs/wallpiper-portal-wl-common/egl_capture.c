@@ -24,9 +24,11 @@
 #include "egl_capture.h"
 #include "state_internal.h"
 
+#include <wallpiper/verbose.h>
 #include <wallpiper/vk_format.h>
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,16 +79,22 @@ static bool parse_render_node_env(uint32_t *out_major, uint32_t *out_minor) {
   unsigned int parsed_minor = 0;
   char trailing = '\0';
   if (sscanf(value, "%u:%u%c", &parsed_major, &parsed_minor, &trailing) != 2) {
+    WP_VERBOSE("wl-egl", "WALLPIPER_CAPTURE_RENDER_NODE=\"%s\" is not in "
+               "major:minor form; ignoring", value);
     return false;
   }
   *out_major = parsed_major;
   *out_minor = parsed_minor;
+  WP_VERBOSE("wl-egl", "using WALLPIPER_CAPTURE_RENDER_NODE=%s -> %u:%u",
+             value, parsed_major, parsed_minor);
   return true;
 }
 
 static bool open_render_node(int *out_fd) {
+  WP_VERBOSE("wl-egl", "scanning /dev/dri for render nodes");
   DIR *dir = opendir("/dev/dri");
   if (!dir) {
+    WP_VERBOSE("wl-egl", "opendir(/dev/dri) failed: %s", strerror(errno));
     return false;
   }
 
@@ -101,6 +109,8 @@ static bool open_render_node(int *out_fd) {
         entry->d_name[matched_len] != '\0') {
       continue;
     }
+    WP_VERBOSE("wl-egl", "found render node candidate /dev/dri/%s (minor=%d)",
+               entry->d_name, minor);
     if (!found || minor < best_minor) {
       best_minor = minor;
       int n = snprintf(best_path, sizeof(best_path), "/dev/dri/renderD%d",
@@ -114,20 +124,29 @@ static bool open_render_node(int *out_fd) {
   closedir(dir);
 
   if (!found) {
+    WP_VERBOSE("wl-egl", "no /dev/dri/renderD* nodes found");
     return false;
   }
 
+  WP_VERBOSE("wl-egl", "opening selected render node %s", best_path);
   int fd = open(best_path, O_RDWR | O_CLOEXEC);
   if (fd < 0) {
+    WP_VERBOSE("wl-egl", "open(%s) failed: %s", best_path, strerror(errno));
     return false;
   }
+  WP_VERBOSE("wl-egl", "opened render node %s as fd=%d", best_path, fd);
   *out_fd = fd;
   return true;
 }
 
 static bool ensure_drm_fd(int *out_fd) {
-  if (g_ctx.drm_fd < 0 && !open_render_node(&g_ctx.drm_fd)) {
-    return false;
+  if (g_ctx.drm_fd < 0) {
+    WP_VERBOSE("wl-egl", "no cached DRM fd yet; opening render node");
+    if (!open_render_node(&g_ctx.drm_fd)) {
+      return false;
+    }
+  } else {
+    WP_VERBOSE("wl-egl", "reusing cached DRM fd=%d", g_ctx.drm_fd);
   }
   *out_fd = g_ctx.drm_fd;
   return true;
@@ -203,6 +222,7 @@ static bool ensure_blit_program(wp_wl_egl_capture_ctx_t *ctx) {
 static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
                            size_t err_len) {
   if (ctx->attempted) {
+    WP_VERBOSE("wl-egl", "ensure_egl_ctx: already attempted ok=%d", ctx->ok);
     if (!ctx->ok) {
       snprintf(err, err_len, "%s",
                "headless EGL/GBM capture context failed "
@@ -211,21 +231,28 @@ static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
     return ctx->ok;
   }
   ctx->attempted = true;
+  WP_VERBOSE("wl-egl", "initializing headless EGL/GBM capture context");
 
   if (!ensure_drm_fd(&ctx->drm_fd)) {
+    WP_VERBOSE("wl-egl", "EGL init failed: no usable /dev/dri render node");
     snprintf(err, err_len, "%s", "no /dev/dri/renderD* node found");
     return false;
   }
 
   ctx->gbm = gbm_create_device(ctx->drm_fd);
   if (!ctx->gbm) {
+    WP_VERBOSE("wl-egl", "gbm_create_device(fd=%d) failed: %s", ctx->drm_fd,
+               strerror(errno));
     snprintf(err, err_len, "%s", "gbm_create_device failed");
     return false;
   }
+  WP_VERBOSE("wl-egl", "gbm device created: %p", (void *)ctx->gbm);
 
   PFNEGLGETPLATFORMDISPLAYEXTPROC eglGetPlatformDisplayEXT =
       (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress(
           "eglGetPlatformDisplayEXT");
+  WP_VERBOSE("wl-egl", "eglGetPlatformDisplayEXT=%p",
+             (void *)eglGetPlatformDisplayEXT);
   if (eglGetPlatformDisplayEXT) {
     ctx->display =
         eglGetPlatformDisplayEXT(EGL_PLATFORM_GBM_KHR, ctx->gbm, NULL);
@@ -233,19 +260,26 @@ static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
     ctx->display = eglGetDisplay((EGLNativeDisplayType)ctx->gbm);
   }
   if (ctx->display == EGL_NO_DISPLAY) {
+    WP_VERBOSE("wl-egl", "eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR) failed: "
+               "0x%x", eglGetError());
     snprintf(err, err_len, "%s",
              "eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR) "
              "failed");
     return false;
   }
+  WP_VERBOSE("wl-egl", "EGL display=%p", (void *)ctx->display);
 
   EGLint major = 0, minor = 0;
   if (!eglInitialize(ctx->display, &major, &minor)) {
+    WP_VERBOSE("wl-egl", "eglInitialize failed: 0x%x", eglGetError());
     snprintf(err, err_len, "%s", "eglInitialize failed");
     return false;
   }
+  WP_VERBOSE("wl-egl", "eglInitialize succeeded: EGL %d.%d", major, minor);
 
   if (!eglBindAPI(EGL_OPENGL_ES_API)) {
+    WP_VERBOSE("wl-egl", "eglBindAPI(EGL_OPENGL_ES_API) failed: 0x%x",
+               eglGetError());
     snprintf(err, err_len, "%s", "eglBindAPI(EGL_OPENGL_ES_API) failed");
     return false;
   }
@@ -270,20 +304,27 @@ static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
   if (!eglChooseConfig(ctx->display, config_attribs, &config, 1,
                        &num_configs) ||
       num_configs == 0) {
+    WP_VERBOSE("wl-egl", "eglChooseConfig failed: num_configs=%d err=0x%x",
+               num_configs, eglGetError());
     snprintf(err, err_len, "%s", "eglChooseConfig found no usable config");
     return false;
   }
+  WP_VERBOSE("wl-egl", "eglChooseConfig: num_configs=%d config=%p",
+             num_configs, (void *)config);
 
   const EGLint context_attribs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
   ctx->context =
       eglCreateContext(ctx->display, config, EGL_NO_CONTEXT, context_attribs);
   if (ctx->context == EGL_NO_CONTEXT) {
+    WP_VERBOSE("wl-egl", "eglCreateContext failed: 0x%x", eglGetError());
     snprintf(err, err_len, "%s", "eglCreateContext failed");
     return false;
   }
 
   if (!eglMakeCurrent(ctx->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
                       ctx->context)) {
+    WP_VERBOSE("wl-egl", "eglMakeCurrent (surfaceless) failed: 0x%x",
+               eglGetError());
     snprintf(err, err_len, "%s",
              "eglMakeCurrent (surfaceless) failed -- is "
              "EGL_KHR_surfaceless_context supported?");
@@ -297,46 +338,64 @@ static bool ensure_egl_ctx(wp_wl_egl_capture_ctx_t *ctx, char *err,
   ctx->glEGLImageTargetTexture2DOES =
       (PfnGlEGLImageTargetTexture2DOES)eglGetProcAddress(
           "glEGLImageTargetTexture2DOES");
+  WP_VERBOSE("wl-egl", "EGL entry points: createImage=%p destroyImage=%p "
+             "glEGLImageTargetTexture2DOES=%p",
+             (void *)ctx->eglCreateImageKHR, (void *)ctx->eglDestroyImageKHR,
+             (void *)ctx->glEGLImageTargetTexture2DOES);
   if (!ctx->eglCreateImageKHR || !ctx->eglDestroyImageKHR ||
       !ctx->glEGLImageTargetTexture2DOES) {
+    WP_VERBOSE("wl-egl", "missing EGL_KHR_image_base / GL_OES_EGL_image");
     snprintf(err, err_len, "%s",
              "EGL_KHR_image_base / GL_OES_EGL_image not available");
     return false;
   }
 
   if (!ensure_blit_program(ctx)) {
+    WP_VERBOSE("wl-egl", "failed to compile/link capture blit shader");
     snprintf(err, err_len, "%s", "failed to compile capture blit shader");
     return false;
   }
 
   ctx->ok = true;
+  WP_VERBOSE("wl-egl", "headless EGL/GBM capture context ready");
   return true;
 }
 
 bool wp_wl_egl_render_node(uint32_t *out_major, uint32_t *out_minor) {
+  WP_VERBOSE("wl-egl", "RENDER_NODE requested");
   if (parse_render_node_env(out_major, out_minor)) {
     return true;
   }
 
   int drm_fd = -1;
   if (!ensure_drm_fd(&drm_fd)) {
+    WP_VERBOSE("wl-egl", "RENDER_NODE failed: no DRM render node");
     return false;
   }
   struct stat st;
   if (fstat(drm_fd, &st) != 0) {
+    WP_VERBOSE("wl-egl", "RENDER_NODE failed: fstat(fd=%d): %s", drm_fd,
+               strerror(errno));
     return false;
   }
   *out_major = major(st.st_rdev);
   *out_minor = minor(st.st_rdev);
+  WP_VERBOSE("wl-egl", "RENDER_NODE resolved fd=%d -> %u:%u", drm_fd,
+             *out_major, *out_minor);
   return true;
 }
 
 bool wp_wl_egl_capture_readback(wp_wl_state_t *state, uint32_t channel,
                                 uint8_t **out_pixels, int *out_width,
                                 int *out_height, char *err, size_t err_len) {
+  WP_VERBOSE("wl-egl", "capture readback requested for channel %u", channel);
   wp_wl_output_t *out = wp_wl_find_output_for_channel(state, channel);
   if (!out || !out->has_current_source ||
       out->current_source.kind != WP_WL_SOURCE_SLOT) {
+    WP_VERBOSE("wl-egl", "no active wallpaper frame on channel %u "
+               "(out=%p has_source=%d kind=%d)",
+               channel, (void *)out, out ? out->has_current_source : -1,
+               out ? (int)out->current_source.kind : -1);
     snprintf(err, err_len, "no active wallpaper frame on channel %u", channel);
     return false;
   }
@@ -344,11 +403,15 @@ bool wp_wl_egl_capture_readback(wp_wl_state_t *state, uint32_t channel,
   uint32_t local_idx = out->current_source.slot % WP_WL_CAPTURE_SLOT_COUNT;
   wp_wl_slot_t *slot = &out->slots[local_idx];
   if (!slot->in_use || slot->slot != out->current_source.slot) {
+    WP_VERBOSE("wl-egl", "slot mismatch on channel %u: local=%u in_use=%d "
+               "slot=%u source_slot=%u", channel, local_idx, slot->in_use,
+               slot->slot, out->current_source.slot);
     snprintf(err, err_len, "no active wallpaper frame on channel %u", channel);
     return false;
   }
 
   if (!ensure_egl_ctx(&g_ctx, err, err_len)) {
+    WP_VERBOSE("wl-egl", "capture readback failed: EGL context unavailable");
     return false;
   }
 
@@ -358,6 +421,10 @@ bool wp_wl_egl_capture_readback(wp_wl_state_t *state, uint32_t channel,
   const uint32_t fourcc = wp_drm_fourcc_from_vk_format(slot->format, NULL);
   const EGLint modifier_lo = (EGLint)(slot->modifier & 0xffffffffu);
   const EGLint modifier_hi = (EGLint)(slot->modifier >> 32);
+  WP_VERBOSE("wl-egl", "importing dmabuf channel=%u local=%u %dx%d "
+             "VkFormat=%u fourcc=0x%08x stride=%u modifier=0x%llx fd=%d",
+             channel, local_idx, width, height, slot->format, fourcc,
+             slot->stride, (unsigned long long)slot->modifier, slot->fd);
   const EGLint image_attribs[] = {
       EGL_WIDTH,
       width,
@@ -382,9 +449,12 @@ bool wp_wl_egl_capture_readback(wp_wl_state_t *state, uint32_t channel,
       g_ctx.eglCreateImageKHR(g_ctx.display, EGL_NO_CONTEXT,
                               EGL_LINUX_DMA_BUF_EXT, NULL, image_attribs);
   if (image == EGL_NO_IMAGE_KHR) {
-    snprintf(err, err_len, "eglCreateImageKHR failed (0x%x)", eglGetError());
+    EGLint egl_err = eglGetError();
+    WP_VERBOSE("wl-egl", "eglCreateImageKHR failed: 0x%x", egl_err);
+    snprintf(err, err_len, "eglCreateImageKHR failed (0x%x)", egl_err);
     return false;
   }
+  WP_VERBOSE("wl-egl", "EGL image created: %p", (void *)image);
 
   GLuint src_tex = 0;
   glGenTextures(1, &src_tex);
@@ -410,7 +480,9 @@ bool wp_wl_egl_capture_readback(wp_wl_state_t *state, uint32_t channel,
                          dst_tex, 0);
 
   bool ok = false;
-  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+  GLenum fbo_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  if (fbo_status != GL_FRAMEBUFFER_COMPLETE) {
+    WP_VERBOSE("wl-egl", "capture FBO incomplete: status=0x%x", fbo_status);
     snprintf(err, err_len, "%s", "capture FBO incomplete");
   } else {
     glViewport(0, 0, width, height);
@@ -449,6 +521,7 @@ bool wp_wl_egl_capture_readback(wp_wl_state_t *state, uint32_t channel,
       *out_width = width;
       *out_height = height;
       ok = true;
+      WP_VERBOSE("wl-egl", "capture readback succeeded: %dx%d", width, height);
     }
   }
 

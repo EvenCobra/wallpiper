@@ -28,6 +28,8 @@
 #include <cerrno>
 #include <cstring>
 
+#include <wallpiper/verbose.h>
+
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -49,6 +51,7 @@ void CtlListener::stop() {
   if (!m_running.exchange(false)) {
     return;
   }
+  WP_VERBOSE("kde-ctl", "stopping ctl listener");
   int fd = m_listenFd.exchange(-1);
   if (fd >= 0) {
     ::shutdown(fd, SHUT_RDWR);
@@ -86,14 +89,18 @@ void CtlListener::setRenderNodeProvider(RenderNodeProvider provider) {
 void CtlListener::run() {
   const std::string path =
       WallpiperProtocol::ctlSocketPath(m_portalName).toStdString();
+  WP_VERBOSE("kde-ctl", "starting ctl listener on %s", path.c_str());
   int listenFd = WallpiperProtocol::bindUnixStreamListener(path);
   if (listenFd < 0) {
+    WP_VERBOSE("kde-ctl", "failed to bind %s: %s", path.c_str(),
+               std::strerror(errno));
     qWarning() << "[ctl] failed to bind" << QString::fromStdString(path) << ":"
                << std::strerror(errno);
     m_running = false;
     return;
   }
   m_listenFd = listenFd;
+  WP_VERBOSE("kde-ctl", "ctl listener ready: fd=%d", listenFd);
   qInfo() << "[ctl] listening on" << QString::fromStdString(path);
 
   while (m_running.load()) {
@@ -122,12 +129,16 @@ void CtlListener::handleConnection(int clientFd) {
     line.push_back(ch);
   }
   if (line.empty()) {
+    WP_VERBOSE("kde-ctl", "empty ctl connection, closing");
     return;
   }
+  WP_VERBOSE("kde-ctl", "accepted ctl connection fd=%d request=%s", clientFd,
+             line.c_str());
 
   auto writeResponse = [clientFd](
                            const WallpiperProtocol::CtlResponse &response) {
     std::string encoded = WallpiperProtocol::encodeCtlResponse(response);
+    WP_VERBOSE("kde-ctl", "ctl response: %s", encoded.c_str());
     size_t written = 0;
     while (written < encoded.size()) {
       ssize_t n =
@@ -217,13 +228,18 @@ void CtlListener::handleConnection(int clientFd) {
     break;
   }
   case WallpiperProtocol::CtlRequest::RenderNode:
+    WP_VERBOSE("kde-ctl", "RENDER_NODE requested");
     if (m_renderNodeProvider) {
       if (auto node = m_renderNodeProvider()) {
+        WP_VERBOSE("kde-ctl", "RENDER_NODE -> %u:%u", node->first, node->second);
         response =
             WallpiperProtocol::CtlResponseRenderNode{node->first, node->second};
       } else {
+        WP_VERBOSE("kde-ctl", "RENDER_NODE failed: render node unavailable");
         response = WallpiperProtocol::CtlResponseErr{"render node unavailable"};
       }
+    } else {
+      WP_VERBOSE("kde-ctl", "RENDER_NODE failed: no provider");
     }
     break;
   }

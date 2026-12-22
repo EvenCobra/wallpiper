@@ -52,6 +52,9 @@ let
       then builtins.toJSON cfg.weUiScaleFactor
       else toString cfg.weUiScaleFactor;
   }
+  // lib.optionalAttrs cfg.debug {
+    WALLPIPER_DEBUG = "1";
+  }
   // cfg.extraEnvironment;
 in
 {
@@ -166,6 +169,19 @@ in
         - `native`: over StatusNotifierItem/dbusmenu (supported by all portals)
         - `notray`: no tray icon
         - `passthrough`: legacy XEmbed tray icon
+      '';
+    };
+
+    debug = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Enable verbose diagnostic logging by setting `WALLPIPER_DEBUG=1` on
+        the wallpiperd user service. Wayland portal processes spawned by the
+        daemon inherit this. For the GNOME and KDE portals, which run inside
+        gnome-shell/plasmashell, also put `WALLPIPER_DEBUG=1` in that desktop
+        session's environment (for example `~/.config/environment.d/` or
+        `~/.config/plasma-workspace/env/`) and restart the shell.
       '';
     };
 

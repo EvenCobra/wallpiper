@@ -24,6 +24,7 @@
 #include "egl_import.h"
 #include "error.h"
 
+#include <wallpiper/verbose.h>
 #include <wallpiper/vk_format.h>
 
 #include <EGL/eglext.h>
@@ -122,11 +123,17 @@ CoglTexture *wallpiper_egl_import_dmabuf(CoglContext *cogl_context,
   }
   attribs[i++] = EGL_NONE;
 
+  WP_VERBOSE("gnome-egl", "importing dmabuf %ux%u fd=%d stride=%u "
+             "fourcc=0x%08x modifier=0x%llx display=%p",
+             width, height, fd, stride, fourcc,
+             (unsigned long long)modifier, (void *)egl_display);
   EGLImageKHR image = eglCreateImageKHR_(egl_display, EGL_NO_CONTEXT,
                                          EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
   if (image == EGL_NO_IMAGE_KHR) {
+    EGLint egl_err = eglGetError();
+    WP_VERBOSE("gnome-egl", "eglCreateImageKHR failed: 0x%x", egl_err);
     g_set_error(error, WALLPIPER_ERROR, 0, "eglCreateImageKHR failed: 0x%x",
-                eglGetError());
+                egl_err);
     return NULL;
   }
 
@@ -142,9 +149,12 @@ CoglTexture *wallpiper_egl_import_dmabuf(CoglContext *cogl_context,
   eglDestroyImageKHR_(egl_display, image);
 
   if (!texture) {
+    WP_VERBOSE("gnome-egl", "cogl_texture_2d_new_from_egl_image failed: %s",
+               texture_error ? texture_error->message : "unknown error");
     g_propagate_error(error, texture_error);
     return NULL;
   }
+  WP_VERBOSE("gnome-egl", "dmabuf imported to CoglTexture=%p", (void *)texture);
 
   return texture;
 }
