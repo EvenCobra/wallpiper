@@ -39,6 +39,7 @@
 #include <stb_image_write.h>
 
 #include "wallpiper/capture_socket.h"
+#include "wallpiper/child_signals.h"
 #include "wallpiper/ctl_protocol.h"
 #include "wallpiper/debug_overlay.h"
 #include "wallpiper/monitor_geometry.h"
@@ -121,6 +122,7 @@ static char *run_command(const char *const argv[]) {
   }
 
   if (pid == 0) {
+    wp_child_reset_signal_mask();
     close(pipefd[0]);
     dup2(pipefd[1], STDOUT_FILENO);
     close(pipefd[1]);
@@ -789,6 +791,7 @@ static void handle_ctl_request(wp_i3_state_t *state, wp_ctl_request_t request,
 
 int main(void) {
   setvbuf(stdout, NULL, _IOLBF, 0);
+  wp_child_reset_signal_mask();
 
   wp_i3_state_t state;
   memset(&state, 0, sizeof(state));

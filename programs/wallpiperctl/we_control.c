@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "cJSON.h"
+#include "wallpiper/child_signals.h"
 #include "wallpiper/steam_paths.h"
 
 #define WE_MAX_CONTROL_ARGS 10
@@ -74,7 +75,12 @@ bool wp_we_send_control(const char *const *control_args,
   }
 
   if (pid == 0) {
+    wp_child_reset_signal_mask();
     setenv("WINEPREFIX", pfx, 1);
+    /* Proton's own x86_64 launcher sets this so its Wine loader does not
+     * re-exec a 32-bit preloader (which fails when /lib/ld-linux.so.2 is
+     * unavailable). Direct control invocations need the same setting. */
+    setenv("WINELOADERNOEXEC", "1", 1);
 
     int devnull = open("/dev/null", O_WRONLY);
     if (devnull >= 0) {

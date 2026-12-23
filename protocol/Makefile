@@ -31,6 +31,7 @@ LIB := $(TARGET_DIR)/libwallpiper-protocol.a
 
 SRCS := \
 	capture_socket.c \
+	child_signals.c \
 	ctl_protocol.c \
 	daemon_ctl_protocol.c \
 	debug_overlay.c \

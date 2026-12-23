@@ -34,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "wallpiper/child_signals.h"
 #include "wallpiper/ctl_protocol.h"
 #include "wallpiper/steam_paths.h"
 #include "wallpiper/verbose.h"
@@ -169,6 +170,7 @@ void wp_portal_spawn(const wp_portal_strategy_t *strategy) {
   }
 
   if (pid == 0) {
+    wp_child_reset_signal_mask();
     dup2(logfd, STDOUT_FILENO);
     dup2(logfd, STDERR_FILENO);
     close(logfd);

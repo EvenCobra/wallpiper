@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "wallpiper/child_signals.h"
 #include "wallpiper/fsutil.h"
 
 typedef struct {
@@ -89,6 +90,7 @@ static bool fc_match(const char *query, char *path_out, size_t path_out_len,
   }
 
   if (pid == 0) {
+    wp_child_reset_signal_mask();
     close(pipefd[0]);
     dup2(pipefd[1], STDOUT_FILENO);
     close(pipefd[1]);

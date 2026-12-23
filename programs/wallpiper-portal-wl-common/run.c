@@ -28,6 +28,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,7 @@
 
 #include "stb_image_write.h"
 
+#include <wallpiper/child_signals.h>
 #include <wallpiper/verbose.h>
 
 void wp_wl_geometry_from_scale(int32_t x, int32_t y, uint32_t width,
@@ -235,8 +237,35 @@ static void handle_ctl_request(wp_wl_state_t *state, wp_ctl_request_t request) {
   wp_ctl_listener_reply(state->ctl_listener, generation, &response);
 }
 
+static volatile sig_atomic_t g_stop_requested = 0;
+
+static void handle_stop_signal(int sig) {
+  (void)sig;
+  g_stop_requested = 1;
+}
+
+static void install_signal_handlers(void) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = handle_stop_signal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0; /* no SA_RESTART: interrupt poll() promptly */
+
+  sigaction(SIGTERM, &sa, NULL);
+  sigaction(SIGINT, &sa, NULL);
+  sigaction(SIGHUP, &sa, NULL);
+  signal(SIGPIPE, SIG_IGN);
+}
+
 void wp_wl_portal_run(const wp_wl_portal_config_t *config) {
   setvbuf(stdout, NULL, _IOLBF, 0);
+
+  /* wallpiperd forks portals from a thread that blocks SIGINT/SIGTERM/SIGCHLD,
+   * and exec preserves that mask. Restore normal delivery before installing
+   * our stop handlers. */
+  wp_child_reset_signal_mask();
+  g_stop_requested = 0;
+  install_signal_handlers();
 
   WP_VERBOSE("wl", "portal name=%s", config->portal_name ? config->portal_name
                                                          : "<null>");
@@ -294,9 +323,16 @@ void wp_wl_portal_run(const wp_wl_portal_config_t *config) {
       config->portal_name, config->cursor_pos, config->cursor_ctx);
   WP_VERBOSE("wl", "ctl listener=%p", (void *)state.ctl_listener);
 
-  for (;;) {
-    wl_display_dispatch_pending(state.display);
-    wl_display_flush(state.display);
+  while (!g_stop_requested) {
+    if (wl_display_dispatch_pending(state.display) < 0) {
+      WP_VERBOSE("wl", "Wayland dispatch_pending failed: %s", strerror(errno));
+      break;
+    }
+    int flush_rc = wl_display_flush(state.display);
+    if (flush_rc < 0 && errno != EAGAIN && errno != EINTR) {
+      WP_VERBOSE("wl", "Wayland flush failed: %s", strerror(errno));
+      break;
+    }
     wp_wl_retry_pending_bufs(&state);
 
     for (;;) {
@@ -323,10 +359,50 @@ void wp_wl_portal_run(const wp_wl_portal_config_t *config) {
          .events = POLLIN,
          .revents = 0},
     };
-    poll(pollfds, 2, 250);
+    int poll_rc;
+    do {
+      poll_rc = poll(pollfds, 2, 250);
+    } while (poll_rc < 0 && errno == EINTR && !g_stop_requested);
 
+    if (g_stop_requested) {
+      break;
+    }
+    if (poll_rc < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      WP_VERBOSE("wl", "poll failed: %s", strerror(errno));
+      break;
+    }
+
+    if (pollfds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+      WP_VERBOSE("wl", "Wayland connection closed (revents=0x%x)",
+                 pollfds[1].revents);
+      break;
+    }
     if (pollfds[1].revents & POLLIN) {
-      wl_display_dispatch(state.display);
+      if (wl_display_dispatch(state.display) < 0) {
+        WP_VERBOSE("wl", "Wayland dispatch failed: %s", strerror(errno));
+        break;
+      }
     }
   }
+
+  WP_VERBOSE("wl", "portal loop exiting, detaching and cleaning up");
+  if (state.display) {
+    wp_wl_detach(&state);
+    wl_display_flush(state.display);
+    if (state.capture_fd >= 0) {
+      close(state.capture_fd);
+      state.capture_fd = -1;
+    }
+    wl_display_disconnect(state.display);
+    state.display = NULL;
+  } else if (state.capture_fd >= 0) {
+    close(state.capture_fd);
+    state.capture_fd = -1;
+  }
+  /* Deliberately skip wp_ctl_listener_stop(): its join can block on an
+   * in-flight request or capture worker during shutdown. Exiting the process
+   * tears the listener and capture threads down immediately. */
 }

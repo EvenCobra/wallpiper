@@ -41,6 +41,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "wallpiper/child_signals.h"
 #include "wallpiper/fsutil.h"
 #include "wallpiper/protocol.h"
 #include "wallpiper/steam_paths.h"
@@ -262,6 +263,7 @@ void wp_renderer_spawn(void) {
   }
 
   if (pid == 0) {
+    wp_child_reset_signal_mask();
     dup2(logfd, STDOUT_FILENO);
     dup2(logfd, STDERR_FILENO);
     close(logfd);

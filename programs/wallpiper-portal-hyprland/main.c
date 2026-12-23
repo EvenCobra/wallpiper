@@ -35,6 +35,7 @@
 #include <cJSON.h>
 
 #include "wallpiper-wl/portal.h"
+#include "wallpiper/child_signals.h"
 #include "wallpiper/monitor_geometry.h"
 
 static char *run_command(const char *const argv[]) {
@@ -51,6 +52,7 @@ static char *run_command(const char *const argv[]) {
   }
 
   if (pid == 0) {
+    wp_child_reset_signal_mask();
     close(pipefd[0]);
     dup2(pipefd[1], STDOUT_FILENO);
     close(pipefd[1]);
