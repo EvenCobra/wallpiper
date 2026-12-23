@@ -23,6 +23,27 @@ let
     ]
     ++ lib.optional (cfg.portal == "hyprland") "HYPRLAND_INSTANCE_SIGNATURE";
 
+  # Accept either a Proton launcher path or a Proton package (for example
+  # `pkgs.proton-ge-bin`). Proton packages expose their launcher in the
+  # `steamcompattool` output rather than in their default output.
+  protonBinIsPackage = builtins.isAttrs cfg.protonBin && lib.isDerivation cfg.protonBin;
+  protonBinPath =
+    if cfg.protonBin == null then null
+    else if protonBinIsPackage then
+      let
+        base = cfg.protonBin.steamcompattool or cfg.protonBin;
+      in
+      "${base}/proton"
+    else cfg.protonBin;
+
+  # Default output of nixpkgs' proton-ge-bin is a warning text file. Compare
+  # against it when the package exists in this nixpkgs to catch the common
+  # `protonBin = "${pkgs.proton-ge-bin}"` mistake.
+  protonGeDefault =
+    if builtins.hasAttr "proton-ge-bin" pkgs
+    then "${pkgs.proton-ge-bin}"
+    else null;
+
   baseEnv = {
     WALLPIPER_PORTAL = cfg.portal;
     WALLPIPER_TEMP_DIR = cfg.tempDir;
@@ -31,8 +52,8 @@ let
   // lib.optionalAttrs (cfg.steamRoot != null) {
     WALLPIPER_STEAM_ROOT = cfg.steamRoot;
   }
-  // lib.optionalAttrs (cfg.protonBin != null) {
-    WALLPIPER_PROTON_BIN = cfg.protonBin;
+  // lib.optionalAttrs (protonBinPath != null) {
+    WALLPIPER_PROTON_BIN = protonBinPath;
   }
   // lib.optionalAttrs (cfg.weExe != null) {
     WALLPIPER_WE_EXE = cfg.weExe;
@@ -110,12 +131,17 @@ in
     };
 
     protonBin = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
+      type = lib.types.nullOr (lib.types.either lib.types.package lib.types.str);
       default = null;
-      example = "/home/alice/.local/share/Steam/compatibilitytools.d/GE-Proton11-5/proton";
+      example = "pkgs.proton-ge-bin";
       description = ''
-        Path to the Proton launcher (`WALLPIPER_PROTON_BIN`). When unset
-        wallpiper auto-detects a Proton installation under Steam.
+        Path to the Proton launcher (`WALLPIPER_PROTON_BIN`), or a Proton
+        package such as `pkgs.proton-ge-bin`. When a package is given, its
+        `steamcompattool` output's `proton` launcher is used. Do not
+        interpolate the package's default output
+        (`"''${pkgs.proton-ge-bin}"`): for `proton-ge-bin` that output is only
+        a warning text file, not a readable directory. When unset wallpiper
+        auto-detects a Proton installation under Steam.
       '';
     };
 
@@ -205,6 +231,13 @@ in
         {
           assertion = cfg.portal != null;
           message = "services.wallpiper.portal must be set to one of: ${lib.concatStringsSep ", " portalNames}.";
+        }
+        {
+          assertion = cfg.protonBin == null
+            || protonBinIsPackage
+            || protonGeDefault == null
+            || cfg.protonBin != protonGeDefault;
+          message = "services.wallpiper.protonBin was set to the default output of pkgs.proton-ge-bin, which is a warning text file. Pass `pkgs.proton-ge-bin` directly instead.";
         }
       ];
     }

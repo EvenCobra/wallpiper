@@ -56,27 +56,77 @@ typedef struct {
   uint8_t pad0[2];
 } wp_xcb_get_geometry_reply_t;
 
+typedef struct {
+  unsigned int sequence;
+} wp_xcb_translate_coordinates_cookie_t;
+
+typedef struct {
+  uint8_t response_type;
+  uint8_t pad0;
+  uint16_t sequence;
+  uint32_t length;
+  int16_t dst_x;
+  int16_t dst_y;
+  uint8_t pad1[12];
+} wp_xcb_translate_coordinates_reply_t;
+
 typedef void *(*wp_pfn_xcb_connect)(const char *, int *);
 typedef int (*wp_pfn_xcb_connection_has_error)(void *);
 typedef wp_xcb_get_geometry_cookie_t (*wp_pfn_xcb_get_geometry)(void *,
                                                                 uint32_t);
 typedef wp_xcb_get_geometry_reply_t *(*wp_pfn_xcb_get_geometry_reply)(
     void *, wp_xcb_get_geometry_cookie_t, void *);
+typedef wp_xcb_translate_coordinates_cookie_t (
+    *wp_pfn_xcb_translate_coordinates)(void *, uint32_t, uint32_t, int16_t,
+                                       int16_t);
+typedef wp_xcb_translate_coordinates_reply_t *(
+    *wp_pfn_xcb_translate_coordinates_reply)(
+    void *, wp_xcb_translate_coordinates_cookie_t, void *);
 
+static void *g_xcb_lib = NULL;
 static void *g_xcb_conn = NULL;
+static wp_pfn_xcb_get_geometry g_xcb_get_geometry = NULL;
+static wp_pfn_xcb_get_geometry_reply g_xcb_get_geometry_reply = NULL;
+static wp_pfn_xcb_translate_coordinates g_xcb_translate_coordinates = NULL;
+static wp_pfn_xcb_translate_coordinates_reply
+    g_xcb_translate_coordinates_reply = NULL;
 static pthread_once_t g_xcb_conn_once = PTHREAD_ONCE_INIT;
+
+static void *wp_xcb_dlsym(const char *name) {
+  void *sym = dlsym(RTLD_DEFAULT, name);
+  if (sym) {
+    return sym;
+  }
+  if (!g_xcb_lib) {
+    g_xcb_lib = dlopen("libxcb.so.1", RTLD_LAZY | RTLD_LOCAL);
+  }
+  return g_xcb_lib ? dlsym(g_xcb_lib, name) : NULL;
+}
 
 static void wp_xcb_connect_once(void) {
   wp_pfn_xcb_connect connect_fn =
-      (wp_pfn_xcb_connect)dlsym(RTLD_DEFAULT, "xcb_connect");
+      (wp_pfn_xcb_connect)wp_xcb_dlsym("xcb_connect");
   wp_pfn_xcb_connection_has_error has_error_fn =
-      (wp_pfn_xcb_connection_has_error)dlsym(RTLD_DEFAULT,
-                                             "xcb_connection_has_error");
-  if (!connect_fn || !has_error_fn) {
+      (wp_pfn_xcb_connection_has_error)wp_xcb_dlsym(
+          "xcb_connection_has_error");
+  g_xcb_get_geometry =
+      (wp_pfn_xcb_get_geometry)wp_xcb_dlsym("xcb_get_geometry");
+  g_xcb_get_geometry_reply = (wp_pfn_xcb_get_geometry_reply)wp_xcb_dlsym(
+      "xcb_get_geometry_reply");
+  g_xcb_translate_coordinates =
+      (wp_pfn_xcb_translate_coordinates)wp_xcb_dlsym(
+          "xcb_translate_coordinates");
+  g_xcb_translate_coordinates_reply =
+      (wp_pfn_xcb_translate_coordinates_reply)wp_xcb_dlsym(
+          "xcb_translate_coordinates_reply");
+  if (!connect_fn || !has_error_fn || !g_xcb_get_geometry ||
+      !g_xcb_get_geometry_reply) {
+    WP_LOG("x11 geometry: libxcb symbols unavailable");
     return;
   }
   void *conn = connect_fn(NULL, NULL);
   if (conn && has_error_fn(conn)) {
+    WP_LOG("x11 geometry: xcb_connect failed (no usable X display?)");
     conn = NULL;
   }
   g_xcb_conn = conn;
@@ -89,24 +139,39 @@ static bool wp_x11_window_geometry(unsigned long xid, int32_t *out_x,
     return false;
   }
 
-  wp_pfn_xcb_get_geometry get_geometry =
-      (wp_pfn_xcb_get_geometry)dlsym(RTLD_DEFAULT, "xcb_get_geometry");
-  wp_pfn_xcb_get_geometry_reply get_geometry_reply =
-      (wp_pfn_xcb_get_geometry_reply)dlsym(RTLD_DEFAULT,
-                                           "xcb_get_geometry_reply");
-  if (!get_geometry || !get_geometry_reply) {
-    return false;
-  }
-
-  wp_xcb_get_geometry_cookie_t cookie = get_geometry(g_xcb_conn, (uint32_t)xid);
+  wp_xcb_get_geometry_cookie_t cookie =
+      g_xcb_get_geometry(g_xcb_conn, (uint32_t)xid);
   wp_xcb_get_geometry_reply_t *reply =
-      get_geometry_reply(g_xcb_conn, cookie, NULL);
+      g_xcb_get_geometry_reply(g_xcb_conn, cookie, NULL);
   if (!reply) {
+    WP_LOG("x11 geometry: xcb_get_geometry failed for xid=0x%lx", xid);
     return false;
   }
-  *out_x = reply->x;
-  *out_y = reply->y;
+  uint32_t root = reply->root;
+  int16_t rel_x = reply->x;
+  int16_t rel_y = reply->y;
   free(reply);
+
+  /* reply->x/y are relative to the parent window. Translate to root
+   * coordinates so the portal can match XRandR output positions. */
+  if (g_xcb_translate_coordinates && g_xcb_translate_coordinates_reply) {
+    wp_xcb_translate_coordinates_cookie_t tcookie =
+        g_xcb_translate_coordinates(g_xcb_conn, (uint32_t)xid, root, rel_x,
+                                    rel_y);
+    wp_xcb_translate_coordinates_reply_t *treply =
+        g_xcb_translate_coordinates_reply(g_xcb_conn, tcookie, NULL);
+    if (treply) {
+      *out_x = treply->dst_x;
+      *out_y = treply->dst_y;
+      free(treply);
+      return true;
+    }
+    WP_LOG("x11 geometry: xcb_translate_coordinates failed for xid=0x%lx, "
+           "using parent-relative coordinates",
+           xid);
+  }
+  *out_x = rel_x;
+  *out_y = rel_y;
   return true;
 }
 
@@ -190,6 +255,16 @@ static bool create_capture_slot(wp_device_data_t *dd, VkFormat format,
   if (candidate_count == 0) {
     WP_LOG(
         "no usable single-plane DRM format modifier found for capture image");
+    return false;
+  }
+
+  if (!dd->create_image || !dd->allocate_memory || !dd->bind_image_memory ||
+      !dd->get_image_subresource_layout || !dd->create_command_pool ||
+      !dd->allocate_command_buffers || !dd->create_fence ||
+      !dd->create_semaphore ||
+      !dd->real_get_image_drm_format_modifier_properties_ext) {
+    WP_LOG("capture: required device functions unavailable, cannot create "
+           "capture slot (missing Vulkan extensions?)");
     return false;
   }
 
@@ -834,20 +909,34 @@ void wp_capture_and_notify(wp_device_data_t *dd, VkQueue queue,
   int32_t geom_x = 0, geom_y = 0;
   bool has_geometry = get_channel_geometry(wire_channel, &geom_x, &geom_y);
 
-  VkSemaphoreGetFdInfoKHR sync_get_fd_info = {
-      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
-      .semaphore = ready_semaphore,
-      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-  };
   int sync_fd = -1;
-  VkResult sync_res =
-      dd->real_get_semaphore_fd_khr(dd->device, &sync_get_fd_info, &sync_fd);
-  if (sync_res != VK_SUCCESS) {
-    WP_LOG("vkGetSemaphoreFdKHR failed, consumer will sample unsynchronized");
-    sync_fd = -1;
+  if (dd->real_get_semaphore_fd_khr) {
+    VkSemaphoreGetFdInfoKHR sync_get_fd_info = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+        .semaphore = ready_semaphore,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+    VkResult sync_res = dd->real_get_semaphore_fd_khr(dd->device,
+                                                      &sync_get_fd_info,
+                                                      &sync_fd);
+    if (sync_res != VK_SUCCESS) {
+      WP_LOG("vkGetSemaphoreFdKHR failed, consumer will sample unsynchronized");
+      sync_fd = -1;
+    }
+  } else {
+    WP_LOG("vkGetSemaphoreFdKHR unavailable, consumer will sample "
+           "unsynchronized");
   }
 
   if (need_buf_msg) {
+    if (!dd->real_get_memory_fd_khr) {
+      WP_LOG("vkGetMemoryFdKHR unavailable (VK_KHR_external_memory_fd not "
+             "enabled?), cannot share capture buffer");
+      if (sync_fd >= 0) {
+        close(sync_fd);
+      }
+      return;
+    }
     VkMemoryGetFdInfoKHR get_fd_info = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
         .memory = memory,
@@ -856,7 +945,7 @@ void wp_capture_and_notify(wp_device_data_t *dd, VkQueue queue,
     int fd = -1;
     VkResult res = dd->real_get_memory_fd_khr(dd->device, &get_fd_info, &fd);
     if (res != VK_SUCCESS) {
-      WP_LOG("vkGetMemoryFdKHR failed");
+      WP_LOG("vkGetMemoryFdKHR failed (VkResult=%d)", (int)res);
       if (sync_fd >= 0) {
         close(sync_fd);
       }

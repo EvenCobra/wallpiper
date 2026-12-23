@@ -82,6 +82,9 @@ static void load_device_procs(wp_device_data_t *data,
   };
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
     *table[i].slot = (void *)gdpa(device, table[i].name);
+    if (!*table[i].slot && wp_capture_is_target_process()) {
+      WP_LOG("device function unavailable: %s", table[i].name);
+    }
   }
 }
 
@@ -266,6 +269,10 @@ wp_DestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
 static VKAPI_ATTR VkResult VKAPI_CALL
 wp_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo) {
   wp_device_data_t *data = wp_device_data_find(wp_dispatch_key(queue));
+  if (!data || !data->real_queue_present_khr) {
+    WP_LOG("vkQueuePresentKHR: device function unavailable");
+    return VK_ERROR_DEVICE_LOST;
+  }
 
   if (wp_capture_is_target_process()) {
     if (pPresentInfo->swapchainCount > 0) {

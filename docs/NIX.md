@@ -69,7 +69,7 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 | `services.wallpiper.tempDir` | `WALLPIPER_TEMP_DIR` | `/tmp/wallpiper` | Ephemeral files and sockets. |
 | `services.wallpiper.runtimeDir` | `WALLPIPER_RUNTIME_DIR` | unset | Defaults to `$XDG_STATE_HOME/wallpiper`. |
 | `services.wallpiper.steamRoot` | `WALLPIPER_STEAM_ROOT` | unset | Absolute path; auto-detected when unset. |
-| `services.wallpiper.protonBin` | `WALLPIPER_PROTON_BIN` | unset | Auto-detected under Steam when unset. |
+| `services.wallpiper.protonBin` | `WALLPIPER_PROTON_BIN` | unset | Path to the `proton` launcher, or a Proton package such as `pkgs.proton-ge-bin`. Auto-detected under Steam when unset. |
 | `services.wallpiper.weExe` | `WALLPIPER_WE_EXE` | unset | Wallpaper Engine executable path. |
 | `services.wallpiper.wineBin` | `WALLPIPER_WINE_BIN` | unset | Wine binary for control commands. |
 | `services.wallpiper.captureRenderNode` | `WALLPIPER_CAPTURE_RENDER_NODE` | unset | DRM render node as `major:minor`. |
@@ -78,6 +78,28 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 | `services.wallpiper.debug` | `WALLPIPER_DEBUG` | `false` | Sets `WALLPIPER_DEBUG=1` on the wallpiperd service for verbose diagnostics. |
 | `services.wallpiper.extraEnvironment` | – | `{}` | Extra environment variables for the service. |
 | `services.wallpiper.systemd.enable` | – | `true` | Set to `false` to only install the package and manage the daemon yourself. |
+
+### Proton and Vulkan runtime
+
+`wallpiperd` spawns Wallpaper Engine through Proton outside Steam's FHS
+sandbox. On NixOS that sandbox normally provides `libvulkan.so.1`, so the
+Nix package wraps `wallpiperd` to prepend nixpkgs' `vulkan-loader` to
+`LD_LIBRARY_PATH`; the Proton launcher and Wine/DXVK processes inherit it.
+No store paths or NixOS-specific behavior are hardcoded in the C code.
+
+For `services.wallpiper.protonBin`, pass the Proton package directly or a
+launcher path:
+
+```nix
+services.wallpiper.protonBin = pkgs.proton-ge-bin;
+# or explicitly:
+# services.wallpiper.protonBin = "${pkgs.proton-ge-bin.steamcompattool}/proton";
+```
+
+Do not interpolate the default output with `"${pkgs.proton-ge-bin}"`: that
+output is a warning text file, not the Proton directory. The module asserts
+against this common mistake and resolves the package's `steamcompattool`
+output automatically.
 
 ### Desktop notes
 

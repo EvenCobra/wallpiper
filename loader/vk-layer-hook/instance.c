@@ -57,12 +57,28 @@ typedef struct {
   unsigned long window;
 } wp_xlib_surface_create_info_t;
 
+typedef struct {
+  VkStructureType sType;
+  const void *pNext;
+  uint32_t flags;
+  void *connection;
+  uint32_t window;
+} wp_xcb_surface_create_info_t;
+
 #ifndef VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR
 #define VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR 1000004000
 #endif
 
+#ifndef VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR
+#define VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR 1000005000
+#endif
+
 typedef VkResult(VKAPI_PTR *PFN_wp_vkCreateXlibSurfaceKHR)(
     VkInstance instance, const wp_xlib_surface_create_info_t *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface);
+
+typedef VkResult(VKAPI_PTR *PFN_wp_vkCreateXcbSurfaceKHR)(
+    VkInstance instance, const wp_xcb_surface_create_info_t *pCreateInfo,
     const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface);
 
 #define WP_MAX_TRACKED_SURFACES 16
@@ -106,6 +122,9 @@ bool wp_surface_xid_lookup(VkSurfaceKHR surface, unsigned long *out_xid) {
 static const char *const REQUIRED_DEVICE_EXTENSIONS[] = {
     "VK_EXT_image_drm_format_modifier",
     "VK_KHR_image_format_list",
+    "VK_KHR_external_memory",
+    "VK_KHR_external_memory_fd",
+    "VK_EXT_external_memory_dma_buf",
     "VK_KHR_external_semaphore",
     "VK_KHR_external_semaphore_fd",
 };
@@ -133,6 +152,7 @@ static PFN_vkEnumeratePhysicalDevices g_next_enumerate_physical_devices = NULL;
 static PFN_vkEnumeratePhysicalDeviceGroups
     g_next_enumerate_physical_device_groups = NULL;
 static PFN_wp_vkCreateXlibSurfaceKHR g_next_create_xlib_surface_khr = NULL;
+static PFN_wp_vkCreateXcbSurfaceKHR g_next_create_xcb_surface_khr = NULL;
 
 void wp_global_instance_set(VkInstance instance,
                             PFN_vkGetInstanceProcAddr next_gipa) {
@@ -168,6 +188,8 @@ void wp_global_instance_set(VkInstance instance,
   }
   g_next_create_xlib_surface_khr = (PFN_wp_vkCreateXlibSurfaceKHR)next_gipa(
       instance, "vkCreateXlibSurfaceKHR");
+  g_next_create_xcb_surface_khr = (PFN_wp_vkCreateXcbSurfaceKHR)next_gipa(
+      instance, "vkCreateXcbSurfaceKHR");
 }
 
 /* Parses "major:minor" (e.g. "226:1") */
@@ -317,6 +339,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL wp_CreateXlibSurfaceKHR(
   return res;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL wp_CreateXcbSurfaceKHR(
+    VkInstance instance, const wp_xcb_surface_create_info_t *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface) {
+  if (!g_next_create_xcb_surface_khr) {
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  VkResult res = g_next_create_xcb_surface_khr(instance, pCreateInfo,
+                                               pAllocator, pSurface);
+  if (res == VK_SUCCESS && wp_capture_is_target_process()) {
+    wp_surface_xid_register(*pSurface, (unsigned long)pCreateInfo->window);
+  }
+  return res;
+}
+
 bool wp_global_instance_get_memory_properties(
     VkPhysicalDevice pd, VkPhysicalDeviceMemoryProperties *out) {
   if (!g_get_physical_device_memory_properties) {
@@ -454,6 +490,7 @@ VKAPI_ATTR void VKAPI_CALL wp_DestroyInstance(
     g_next_enumerate_physical_devices = NULL;
     g_next_enumerate_physical_device_groups = NULL;
     g_next_create_xlib_surface_khr = NULL;
+    g_next_create_xcb_surface_khr = NULL;
   }
 }
 
@@ -485,8 +522,32 @@ VKAPI_ATTR VkResult VKAPI_CALL wp_CreateDevice(
 
   VkDeviceCreateInfo modified_info = *pCreateInfo;
   const char **extension_ptrs = NULL;
+  VkExtensionProperties *available_device_extensions = NULL;
+  uint32_t available_device_extension_count = 0;
 
   if (wp_capture_is_target_process()) {
+    PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions =
+        (PFN_vkEnumerateDeviceExtensionProperties)next_gipa(
+            g_instance, "vkEnumerateDeviceExtensionProperties");
+    if (enumerate_device_extensions) {
+      uint32_t count = 0;
+      if (enumerate_device_extensions(physicalDevice, NULL, &count, NULL) ==
+              VK_SUCCESS &&
+          count > 0) {
+        available_device_extensions =
+            malloc(count * sizeof(*available_device_extensions));
+        if (available_device_extensions &&
+            enumerate_device_extensions(physicalDevice, NULL, &count,
+                                        available_device_extensions) !=
+                VK_SUCCESS) {
+          free(available_device_extensions);
+          available_device_extensions = NULL;
+          count = 0;
+        }
+        available_device_extension_count = count;
+      }
+    }
+
     size_t base_count = pCreateInfo->enabledExtensionCount;
     size_t max_count = base_count + REQUIRED_DEVICE_EXTENSION_COUNT;
     extension_ptrs = malloc(max_count * sizeof(const char *));
@@ -504,9 +565,24 @@ VKAPI_ATTR VkResult VKAPI_CALL wp_CreateDevice(
             break;
           }
         }
-        if (!present) {
-          extension_ptrs[n++] = REQUIRED_DEVICE_EXTENSIONS[r];
+        if (present) {
+          continue;
         }
+        bool supported = available_device_extensions == NULL;
+        for (uint32_t a = 0; a < available_device_extension_count; a++) {
+          if (strcmp(available_device_extensions[a].extensionName,
+                     REQUIRED_DEVICE_EXTENSIONS[r]) == 0) {
+            supported = true;
+            break;
+          }
+        }
+        if (!supported) {
+          WP_LOG("create_device: required extension %s is not supported by "
+                 "physical device, capture may fail",
+                 REQUIRED_DEVICE_EXTENSIONS[r]);
+          continue;
+        }
+        extension_ptrs[n++] = REQUIRED_DEVICE_EXTENSIONS[r];
       }
       modified_info.enabledExtensionCount = (uint32_t)n;
       modified_info.ppEnabledExtensionNames = extension_ptrs;
@@ -516,6 +592,7 @@ VKAPI_ATTR VkResult VKAPI_CALL wp_CreateDevice(
   VkResult res =
       next_create_device(physicalDevice, &modified_info, pAllocator, pDevice);
   free(extension_ptrs);
+  free(available_device_extensions);
 
   WP_LOG(
       "create_device: injected required extensions, next-in-chain returned %d",
@@ -586,6 +663,7 @@ vkGetInstanceProcAddr(VkInstance instance, const char *pName) {
        (PFN_vkVoidFunction)wp_EnumeratePhysicalDeviceGroups},
       {"vkGetDeviceProcAddr", (PFN_vkVoidFunction)vkGetDeviceProcAddr},
       {"vkCreateXlibSurfaceKHR", (PFN_vkVoidFunction)wp_CreateXlibSurfaceKHR},
+      {"vkCreateXcbSurfaceKHR", (PFN_vkVoidFunction)wp_CreateXcbSurfaceKHR},
   };
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
     if (strcmp(pName, table[i].name) == 0) {

@@ -3,6 +3,7 @@
 , src
 , portal ? null
 , pkg-config
+, makeWrapper
 , cmake
 , ninja
 , dbus
@@ -83,6 +84,7 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     pkg-config
+    makeWrapper
   ] ++ portalNativeBuildInputs;
 
   buildInputs = baseBuildInputs ++ portalBuildInputs;
@@ -131,6 +133,12 @@ stdenv.mkDerivation {
     install -m755 build/release/libwallpiper-preload.so $out/libexec/wallpiper/
     install -m755 build/release/libVkLayer_wallpiper_capture.so $out/libexec/wallpiper/
     install -m644 build/release/dwmapi.dll $out/libexec/wallpiper/
+
+    # wallpiperd spawns the Proton launcher and renderer outside Steam's FHS
+    # sandbox. Proton's launcher loads libvulkan.so.1 at startup, so expose
+    # nixpkgs' Vulkan loader to the daemon and the processes it spawns.
+    wrapProgram $out/libexec/wallpiper/wallpiperd \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]}
 
     ${lib.optionalString (lib.elem portal [ "hyprland" "sway" "cosmic" "i3" ]) ''
       install -m755 build/release/wallpiper-portal-${portal} $out/libexec/wallpiper/

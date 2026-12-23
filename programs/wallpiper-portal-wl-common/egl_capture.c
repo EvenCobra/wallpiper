@@ -98,9 +98,14 @@ static bool open_render_node(int *out_fd) {
     return false;
   }
 
+  uint32_t want_major = 0, want_minor = 0;
+  bool have_wanted = parse_render_node_env(&want_major, &want_minor);
+
   bool found = false;
+  bool found_wanted = false;
   int best_minor = -1;
   char best_path[64];
+  char wanted_path[64] = {0};
   struct dirent *entry;
   while ((entry = readdir(dir)) != NULL) {
     int minor;
@@ -109,19 +114,42 @@ static bool open_render_node(int *out_fd) {
         entry->d_name[matched_len] != '\0') {
       continue;
     }
-    WP_VERBOSE("wl-egl", "found render node candidate /dev/dri/%s (minor=%d)",
-               entry->d_name, minor);
+    char path[64];
+    int n = snprintf(path, sizeof(path), "/dev/dri/%s", entry->d_name);
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+      continue;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0) {
+      WP_VERBOSE("wl-egl", "stat(%s) failed: %s", path, strerror(errno));
+      continue;
+    }
+    uint32_t node_major = (uint32_t)major(st.st_rdev);
+    uint32_t node_minor = (uint32_t)minor(st.st_rdev);
+    WP_VERBOSE("wl-egl", "found render node candidate %s (%u:%u)", path,
+               node_major, node_minor);
+    if (have_wanted && node_major == want_major && node_minor == want_minor) {
+      snprintf(wanted_path, sizeof(wanted_path), "%s", path);
+      found_wanted = true;
+    }
     if (!found || minor < best_minor) {
       best_minor = minor;
-      int n = snprintf(best_path, sizeof(best_path), "/dev/dri/renderD%d",
-                       minor);
-      if (n < 0 || (size_t)n >= sizeof(best_path)) {
-        continue;
-      }
+      snprintf(best_path, sizeof(best_path), "%s", path);
       found = true;
     }
   }
   closedir(dir);
+
+  if (have_wanted) {
+    if (!found_wanted) {
+      WP_VERBOSE("wl-egl", "no /dev/dri node matches "
+                 "WALLPIPER_CAPTURE_RENDER_NODE=%u:%u; falling back to "
+                 "lowest-minor render node", want_major, want_minor);
+    } else {
+      snprintf(best_path, sizeof(best_path), "%s", wanted_path);
+      found = true;
+    }
+  }
 
   if (!found) {
     WP_VERBOSE("wl-egl", "no /dev/dri/renderD* nodes found");

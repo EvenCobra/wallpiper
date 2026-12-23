@@ -26,6 +26,7 @@
 
 #include <wallpiper/vk_format.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -168,6 +169,10 @@ static bool try_register_buf(wp_wl_state_t *state, uint32_t channel,
   struct wl_buffer *buffer = wp_wl_create_dmabuf_buffer(
       state, fd, width, height, format, stride, modifier);
   if (!buffer) {
+    printf("[socket] failed to import capture slot %u (channel=%u local=%u "
+           "%ux%u VkFormat=%u stride=%u modifier=%llu); dropping buffer\n",
+           wire_slot, channel, local_idx, width, height, format, stride,
+           (unsigned long long)modifier);
     close(fd);
     return true;
   }
@@ -275,6 +280,11 @@ void wp_wl_handle_capture_event(wp_wl_state_t *state,
 
   switch (event->tag) {
   case WP_CAPTURE_EVENT_BUF: {
+    if (event->nfds < 1) {
+      printf("[socket] BUF for slot %u has no image fd, dropping\n",
+             event->slot);
+      break;
+    }
     int image_fd = event->fds[0];
     if (event->nfds > 1) {
       close(event->fds[1]);

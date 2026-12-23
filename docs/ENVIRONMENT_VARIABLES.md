@@ -38,7 +38,7 @@ Where the diagnostics appear:
 ## WALLPIPER_PROTON_BIN
 **DEFAULT**: auto-detected under compatibilitytools.d/*/proton or steamapps/common/Proton */proton
 
-**DESCRIPTION**: Path to the proton binary to run Wallpaper Engine with.
+**DESCRIPTION**: Path to the proton binary to run Wallpaper Engine with. On NixOS this must point at the `proton` launcher (for `nixpkgs`'s `proton-ge-bin`, use the `steamcompattool` output); the NixOS module also accepts the package directly.
 
 ## WALLPIPER_WE_EXE
 **DEFAULT**: `$WALLPIPER_STEAM_ROOT/steamapps/common/wallpaper_engine/wallpaper64.exe`
