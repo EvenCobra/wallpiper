@@ -101,6 +101,7 @@ static void *readiness_wait_thread_main(void *arg) {
   (void)arg;
   wp_portal_wait_ready();
   wp_renderer_swap();
+  wp_renderer_watchdog_start();
   return NULL;
 }
 

@@ -25,3 +25,4 @@
 
 void wp_renderer_spawn(void);
 void wp_renderer_swap(void);
+void wp_renderer_watchdog_start(void);

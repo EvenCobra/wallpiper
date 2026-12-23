@@ -31,6 +31,7 @@
 #include "vk_layer.h"
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -380,4 +381,65 @@ void wp_renderer_swap(void) {
   if (existing.count == 0) {
     wp_renderer_spawn();
   }
+}
+
+static void watchdog_fail(const char *reason, int pid) {
+  if (pid > 0) {
+    printf("watchdog: %s (pid=%d); exiting for systemd restart\n", reason, pid);
+  } else {
+    printf("watchdog: %s; exiting for systemd restart\n", reason);
+  }
+  fflush(stdout);
+  exit(1);
+}
+
+static void *renderer_watchdog_thread_main(void *arg) {
+  (void)arg;
+
+  bool seen_renderer = false;
+  int missing_seconds = 0;
+  time_t started_at = time(NULL);
+
+  for (;;) {
+    sleep(1);
+
+    wp_pid_list_t renderers;
+    wp_find_renderer_pids(&renderers);
+    if (renderers.count > 0) {
+      if (!seen_renderer) {
+        printf("watchdog: renderer pid=%d is running\n", renderers.pids[0]);
+        seen_renderer = true;
+      }
+      missing_seconds = 0;
+      continue;
+    }
+
+    if (!seen_renderer) {
+      int wrapper_pid = 0;
+      bool have_wrapper = read_tracked_wrapper_pid(&wrapper_pid);
+      if (!have_wrapper || !wrapper_pid_still_valid(wrapper_pid)) {
+        watchdog_fail("proton wrapper exited before renderer appeared",
+                      have_wrapper ? wrapper_pid : 0);
+      }
+      if (time(NULL) - started_at > 120) {
+        watchdog_fail("renderer did not appear within 120s", wrapper_pid);
+      }
+      continue;
+    }
+
+    missing_seconds++;
+    if (missing_seconds >= 5) {
+      watchdog_fail("renderer process disappeared", 0);
+    }
+  }
+
+  return NULL;
+}
+
+void wp_renderer_watchdog_start(void) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, renderer_watchdog_thread_main, NULL) != 0) {
+    watchdog_fail("failed to start renderer watchdog thread", 0);
+  }
+  pthread_detach(thread);
 }

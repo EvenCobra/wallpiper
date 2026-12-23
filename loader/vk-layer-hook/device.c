@@ -29,11 +29,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define WP_MAX_DEVICES 4
-
 static pthread_mutex_t g_device_table_mutex = PTHREAD_MUTEX_INITIALIZER;
-static wp_device_data_t *g_device_table[WP_MAX_DEVICES];
+static wp_device_data_t **g_device_table = NULL;
 static size_t g_device_table_count = 0;
+static size_t g_device_table_capacity = 0;
 
 typedef struct {
   const char *name;
@@ -115,20 +114,24 @@ wp_device_data_t *wp_device_data_create(VkDevice device,
   data->capture_link = wp_capture_link_create();
 
   pthread_mutex_lock(&g_device_table_mutex);
-  bool inserted = false;
-  if (g_device_table_count < WP_MAX_DEVICES) {
-    g_device_table[g_device_table_count++] = data;
-    inserted = true;
+  if (g_device_table_count == g_device_table_capacity) {
+    size_t new_capacity =
+        g_device_table_capacity ? g_device_table_capacity * 2 : 4;
+    wp_device_data_t **new_table =
+        realloc(g_device_table, new_capacity * sizeof(*new_table));
+    if (!new_table) {
+      pthread_mutex_unlock(&g_device_table_mutex);
+      pthread_mutex_destroy(&data->swapchains_mutex);
+      pthread_mutex_destroy(&data->queue_family_mutex);
+      wp_capture_link_destroy(data->capture_link);
+      free(data);
+      return NULL;
+    }
+    g_device_table = new_table;
+    g_device_table_capacity = new_capacity;
   }
+  g_device_table[g_device_table_count++] = data;
   pthread_mutex_unlock(&g_device_table_mutex);
-
-  if (!inserted) {
-    pthread_mutex_destroy(&data->swapchains_mutex);
-    pthread_mutex_destroy(&data->queue_family_mutex);
-    wp_capture_link_destroy(data->capture_link);
-    free(data);
-    return NULL;
-  }
 
   return data;
 }
@@ -153,6 +156,11 @@ void wp_device_data_remove(void *dispatch_key) {
       wp_device_data_t *data = g_device_table[i];
       g_device_table[i] = g_device_table[g_device_table_count - 1];
       g_device_table_count--;
+      if (g_device_table_count == 0) {
+        free(g_device_table);
+        g_device_table = NULL;
+        g_device_table_capacity = 0;
+      }
       pthread_mutex_unlock(&g_device_table_mutex);
 
       pthread_mutex_destroy(&data->swapchains_mutex);
