@@ -79,7 +79,7 @@ typedef struct {
 
 static wp_tray_state_t g_state;
 
-static bool refresh_menu_from_win32(void);
+static bool refresh_menu_from_win32(bool *out_changed);
 
 static void register_status_notifier_item(void) {
   DBusMessage *msg = dbus_message_new_method_call(
@@ -674,7 +674,7 @@ static void ensure_menu_populated(void) {
   bool empty = g_state.entries.count == 0;
   pthread_mutex_unlock(&g_state.mutex);
   if (empty) {
-    refresh_menu_from_win32();
+    refresh_menu_from_win32(NULL);
   }
 }
 
@@ -812,7 +812,8 @@ static DBusHandlerResult handle_menu_event(DBusConnection *conn,
 
 static DBusHandlerResult handle_menu_about_to_show(DBusConnection *conn,
                                                    DBusMessage *msg) {
-  bool changed = refresh_menu_from_win32();
+  bool changed = false;
+  refresh_menu_from_win32(&changed);
 
   DBusMessage *reply = dbus_message_new_method_return(msg);
   DBusMessageIter iter;
@@ -839,7 +840,8 @@ static DBusHandlerResult handle_menu_about_to_show_group(DBusConnection *conn,
     dbus_message_iter_next(&ids_iter);
   }
 
-  bool changed = refresh_menu_from_win32();
+  bool changed = false;
+  refresh_menu_from_win32(&changed);
 
   DBusMessage *reply = dbus_message_new_method_return(msg);
   DBusMessageIter iter;
@@ -1158,6 +1160,23 @@ static void emit_layout_updated(uint32_t revision) {
   dbus_message_unref(msg);
 }
 
+static bool tray_entries_equal(const wp_tray_entries_t *a,
+                               const wp_tray_entries_t *b) {
+  if (a->count != b->count) {
+    return false;
+  }
+  for (size_t i = 0; i < a->count; i++) {
+    const wp_tray_entry_t *ea = &a->entries[i];
+    const wp_tray_entry_t *eb = &b->entries[i];
+    if (ea->depth != eb->depth || ea->id != eb->id || ea->state != eb->state ||
+        ea->type_flags != eb->type_flags || ea->dbus_id != eb->dbus_id ||
+        strcmp(ea->text, eb->text) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void wp_tray_state_on_menu_dump_changed(const wp_tray_entries_t *entries) {
   pthread_mutex_lock(&g_state.mutex);
   g_state.entries = *entries;
@@ -1183,20 +1202,30 @@ static struct timespec timespec_add_ms(struct timespec t, long ms) {
   return t;
 }
 
-static bool refresh_menu_from_win32(void) {
+static bool refresh_menu_from_win32(bool *out_changed) {
+  if (out_changed) {
+    *out_changed = false;
+  }
+
   pthread_mutex_lock(&g_state.mutex);
   if (g_state.refresh_in_progress) {
+    uint32_t start_revision = g_state.revision;
     wp_tray_debug_log("menu(): refresh already in flight, piggybacking");
     while (g_state.refresh_in_progress) {
       pthread_cond_wait(&g_state.entries_cond, &g_state.mutex);
     }
+    bool changed = g_state.revision != start_revision;
+    if (out_changed) {
+      *out_changed = changed;
+    }
     size_t piggyback_count = g_state.entries.count;
     pthread_mutex_unlock(&g_state.mutex);
-    wp_tray_debug_log("menu(): piggyback finished entries=%zu",
-                      piggyback_count);
+    wp_tray_debug_log("menu(): piggyback finished entries=%zu changed=%d",
+                      piggyback_count, changed ? 1 : 0);
     return piggyback_count > 0;
   }
   g_state.refresh_in_progress = true;
+  wp_tray_entries_t previous_entries = g_state.entries;
   uint64_t start_generation = g_state.generation;
   pthread_mutex_unlock(&g_state.mutex);
 
@@ -1263,20 +1292,28 @@ static bool refresh_menu_from_win32(void) {
   }
 
   bool fetched = !timed_out;
+  bool changed = false;
   size_t entry_count = g_state.entries.count;
   if (fetched) {
-    g_state.revision++;
+    changed = !tray_entries_equal(&previous_entries, &g_state.entries);
+    if (changed) {
+      g_state.revision++;
+    }
   }
   uint32_t revision = g_state.revision;
   g_state.refresh_in_progress = false;
   pthread_cond_broadcast(&g_state.entries_cond);
   pthread_mutex_unlock(&g_state.mutex);
 
-  wp_tray_debug_log("menu(): wait finished, timed_out=%d entries=%zu",
-                    timed_out ? 1 : 0, entry_count);
+  wp_tray_debug_log("menu(): wait finished, timed_out=%d entries=%zu "
+                    "changed=%d",
+                    timed_out ? 1 : 0, entry_count, changed ? 1 : 0);
 
-  if (fetched) {
+  if (changed) {
     emit_layout_updated(revision);
+  }
+  if (out_changed) {
+    *out_changed = changed;
   }
   return fetched;
 }
@@ -1295,7 +1332,7 @@ void wp_tray_state_on_icon_changed(wp_tray_icon_t *icon) {
   emit_no_arg_signal(SNI_PATH, SNI_IFACE, "NewIcon");
   emit_no_arg_signal(SNI_PATH, SNI_IFACE, "NewToolTip");
 
-  refresh_menu_from_win32();
+  refresh_menu_from_win32(NULL);
 }
 
 static void *dbus_thread_main(void *arg) {
@@ -1317,7 +1354,7 @@ static void *tray_announce_thread_main(void *arg) {
 
   wp_tray_debug_log("spawn: pre-warming menu after announcing to the host");
   time_t prewarm_deadline = time(NULL) + WP_TRAY_PREWARM_MAX_SEC;
-  while (!refresh_menu_from_win32() && time(NULL) < prewarm_deadline) {
+  while (!refresh_menu_from_win32(NULL) && time(NULL) < prewarm_deadline) {
     wp_tray_debug_log("spawn: pre-warm attempt failed, retrying");
   }
 

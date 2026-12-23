@@ -32,7 +32,8 @@ SO := $(TARGET_DIR)/libwallpiper-preload.so
 SRCS := \
 	cursor_forward.c \
 	fonts.c \
-	guardian.c
+	guardian.c \
+	x11.c
 
 OBJS := $(addprefix $(OBJ_DIR)/,$(SRCS:.c=.o))
 

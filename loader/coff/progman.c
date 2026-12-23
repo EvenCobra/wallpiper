@@ -86,6 +86,15 @@ void reassert_workerw_zorder(void) {
   }
 }
 
+static BOOL native_wayland_enabled(void) {
+  WCHAR value[16];
+  DWORD len = GetEnvironmentVariableW(L"PROTON_ENABLE_WAYLAND", value, 16);
+  if (len == 0 || len >= 16) {
+    return FALSE;
+  }
+  return lstrcmpiW(value, L"1") == 0;
+}
+
 static HWND WINAPI fake_FindWindowW(LPCWSTR lpClassName, LPCWSTR lpWindowName) {
   if (lpClassName && !IS_INTRESOURCE(lpClassName) && !lpWindowName &&
       lstrcmpW(lpClassName, L"Progman") == 0) {
@@ -126,5 +135,10 @@ void install_progman_hook(void) {
   install_wait_hooks();
   install_spawn_hooks();
   install_cursor_hooks();
-  install_window_visibility_hooks();
+  if (native_wayland_enabled()) {
+    install_window_visibility_hooks();
+  } else {
+    debug_log("native Wayland not enabled; relying on X11 map suppression "
+              "for hidden wallpaper windows");
+  }
 }
