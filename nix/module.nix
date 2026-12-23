@@ -77,6 +77,14 @@ let
     WALLPIPER_DEBUG = "1";
   }
   // cfg.extraEnvironment;
+
+  # The package wraps wallpiperctl with the runtime libraries/PATH needed to
+  # launch Wine; this wrapper supplies the configured daemon environment so
+  # control commands work from a regular shell.
+  wallpiperctlWrapper = pkgs.writeShellScriptBin "wallpiperctl" ''
+    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: value: "export ${lib.escapeShellArg name}=${lib.escapeShellArg value}") baseEnv)}
+    exec ${lib.escapeShellArg "${package}/libexec/wallpiper/wallpiperctl"} "$@"
+  '';
 in
 {
   options.services.wallpiper = {
@@ -215,7 +223,10 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = { };
       example = { WALLPIPER_DEBUG = "1"; };
-      description = "Extra environment variables passed to the wallpiperd user service.";
+      description = ''
+        Extra environment variables passed to the wallpiperd user service and
+        the `wallpiperctl` wrapper.
+      '';
     };
 
     systemd.enable = lib.mkOption {
@@ -243,7 +254,10 @@ in
     }
 
     (lib.mkIf (cfg.portal != null) {
-      environment.systemPackages = [ package ];
+      # Give the configured wrapper priority over the raw `$out/bin/wallpiperctl`
+      # symlink while keeping the package's `wallpiperd`, portal, and GNOME
+      # session paths intact.
+      environment.systemPackages = [ package (lib.hiPrio wallpiperctlWrapper) ];
 
       services.desktopManager.gnome.sessionPath = lib.mkIf (cfg.portal == "gnome") [ package ];
 

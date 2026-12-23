@@ -18,7 +18,9 @@ single portal selected via `services.wallpiper.portal`, so unrelated portals
 Each portal package installs all binaries together in
 `$out/libexec/wallpiper/` so `wallpiperd` can find its portal, preload shim,
 Vulkan layer, and `dwmapi.dll`. `wallpiperd` and `wallpiperctl` are exposed on
-`PATH` through `$out/bin`.
+`PATH` through `$out/bin`. The NixOS module also installs a higher-priority
+`wallpiperctl` wrapper (see below) so control commands work from a normal
+shell without manually exporting the daemon's environment.
 
 ### NixOS module
 
@@ -76,7 +78,7 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 | `services.wallpiper.weUiScaleFactor` | `WALLPIPER_WE_UI_SCALE_FACTOR` | unset | Integer, float, or string. |
 | `services.wallpiper.trayOpts` | `WALLPIPER_TRAY_OPTS` | `native` | `native`, `notray`, or `passthrough`. |
 | `services.wallpiper.debug` | `WALLPIPER_DEBUG` | `false` | Sets `WALLPIPER_DEBUG=1` on the wallpiperd service for verbose diagnostics. |
-| `services.wallpiper.extraEnvironment` | – | `{}` | Extra environment variables for the service. |
+| `services.wallpiper.extraEnvironment` | – | `{}` | Extra environment variables for the service and the `wallpiperctl` wrapper. |
 | `services.wallpiper.systemd.enable` | – | `true` | Set to `false` to only install the package and manage the daemon yourself. |
 
 ### Proton and Vulkan runtime
@@ -84,10 +86,24 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 `wallpiperd` spawns Wallpaper Engine through Proton outside Steam's FHS
 sandbox. On NixOS that sandbox normally provides `libvulkan.so.1` and
 `python3` (Proton's launcher uses a `#!/usr/bin/env python3` shebang), while
-the systemd user unit has a restricted `PATH`. The Nix package wraps
-`wallpiperd` to prepend nixpkgs' `vulkan-loader` to `LD_LIBRARY_PATH` and
-`python3` to `PATH`; the Proton launcher and Wine/DXVK processes inherit
-both. No store paths or NixOS-specific behavior are hardcoded in the C code.
+the systemd user unit has a restricted `PATH`. Proton's bundled FFmpeg media
+stack (used by `winedmo` for video wallpapers) also links against `gnutls`
+and `libvdpau`, which are not bundled with Proton and may not be exposed by
+`programs.nix-ld.libraries`. The Nix package wraps both `wallpiperd` and
+`wallpiperctl` to prepend nixpkgs' `vulkan-loader`, `gnutls`, and `libvdpau`
+to `LD_LIBRARY_PATH` and `python3` to `PATH`; the Proton launcher and
+Wine/DXVK processes inherit both. No store paths or NixOS-specific behavior
+are hardcoded in the C code.
+
+The NixOS module wraps `wallpiperctl` with the same configured environment
+(`WALLPIPER_PORTAL`, `WALLPIPER_STEAM_ROOT`, `WALLPIPER_PROTON_BIN`,
+`WALLPIPER_WINE_BIN`, render node, debug flags, and
+`services.wallpiper.extraEnvironment`) and executes the package's wrapped
+binary. This lets `wallpiperctl set`, `wallpiperctl pause`, and other
+Wallpaper Engine control commands find and invoke Wine from a regular shell.
+The module wrapper has higher priority than the package's raw `wallpiperctl`
+symlink and is installed through `environment.systemPackages` alongside the
+package.
 
 For `services.wallpiper.protonBin`, pass the Proton package directly or a
 launcher path:

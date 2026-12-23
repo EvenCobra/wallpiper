@@ -35,6 +35,8 @@
 , lcms2
 , pixman
 , libdrm
+, gnutls
+, libvdpau
 , qt6
 , kdePackages
 }:
@@ -46,6 +48,17 @@ let
   isGnome = portal == "gnome";
   isKde = portal == "kde";
   isI3 = portal == "i3";
+
+  # Proton's bundled FFmpeg (used by winedmo for Wallpaper Engine video
+  # wallpapers) links against these libraries, which are not included in the
+  # Proton tarball and are not guaranteed to be exposed on NixOS.
+  protonRuntimeLibraries = [
+    vulkan-loader
+    (lib.getLib gnutls)
+    (lib.getLib libvdpau)
+  ];
+  runtimeLibraryPath = lib.makeLibraryPath protonRuntimeLibraries;
+  runtimeBinPath = lib.makeBinPath [ python3 ];
 
   baseBuildInputs = [
     dbus
@@ -137,11 +150,16 @@ stdenv.mkDerivation {
 
     # wallpiperd spawns the Proton launcher and renderer outside Steam's FHS
     # sandbox. Proton's launcher has a `#!/usr/bin/env python3` shebang and
-    # loads libvulkan.so.1 at startup, so expose both to the daemon and the
-    # processes it spawns even under systemd's restricted PATH.
+    # loads libvulkan.so.1 plus FFmpeg media dependencies at startup, so expose
+    # them to the daemon and the processes it spawns even under systemd's
+    # restricted PATH. wallpiperctl invokes Wine for control commands, so wrap
+    # it with the same runtime environment.
     wrapProgram $out/libexec/wallpiper/wallpiperd \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]} \
-      --prefix PATH : ${lib.makeBinPath [ python3 ]}
+      --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath} \
+      --prefix PATH : ${runtimeBinPath}
+    wrapProgram $out/libexec/wallpiper/wallpiperctl \
+      --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath} \
+      --prefix PATH : ${runtimeBinPath}
 
     ${lib.optionalString (lib.elem portal [ "hyprland" "sway" "cosmic" "i3" ]) ''
       install -m755 build/release/wallpiper-portal-${portal} $out/libexec/wallpiper/
