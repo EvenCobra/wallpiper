@@ -82,10 +82,12 @@ documented in [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
 ### Proton and Vulkan runtime
 
 `wallpiperd` spawns Wallpaper Engine through Proton outside Steam's FHS
-sandbox. On NixOS that sandbox normally provides `libvulkan.so.1`, so the
-Nix package wraps `wallpiperd` to prepend nixpkgs' `vulkan-loader` to
-`LD_LIBRARY_PATH`; the Proton launcher and Wine/DXVK processes inherit it.
-No store paths or NixOS-specific behavior are hardcoded in the C code.
+sandbox. On NixOS that sandbox normally provides `libvulkan.so.1` and
+`python3` (Proton's launcher uses a `#!/usr/bin/env python3` shebang), while
+the systemd user unit has a restricted `PATH`. The Nix package wraps
+`wallpiperd` to prepend nixpkgs' `vulkan-loader` to `LD_LIBRARY_PATH` and
+`python3` to `PATH`; the Proton launcher and Wine/DXVK processes inherit
+both. No store paths or NixOS-specific behavior are hardcoded in the C code.
 
 For `services.wallpiper.protonBin`, pass the Proton package directly or a
 launcher path:

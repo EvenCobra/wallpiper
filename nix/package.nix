@@ -9,6 +9,7 @@
 , dbus
 , vulkan-headers
 , vulkan-loader
+, python3
 , fontconfig
 , wayland
 , wayland-protocols
@@ -135,10 +136,12 @@ stdenv.mkDerivation {
     install -m644 build/release/dwmapi.dll $out/libexec/wallpiper/
 
     # wallpiperd spawns the Proton launcher and renderer outside Steam's FHS
-    # sandbox. Proton's launcher loads libvulkan.so.1 at startup, so expose
-    # nixpkgs' Vulkan loader to the daemon and the processes it spawns.
+    # sandbox. Proton's launcher has a `#!/usr/bin/env python3` shebang and
+    # loads libvulkan.so.1 at startup, so expose both to the daemon and the
+    # processes it spawns even under systemd's restricted PATH.
     wrapProgram $out/libexec/wallpiper/wallpiperd \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]}
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ vulkan-loader ]} \
+      --prefix PATH : ${lib.makeBinPath [ python3 ]}
 
     ${lib.optionalString (lib.elem portal [ "hyprland" "sway" "cosmic" "i3" ]) ''
       install -m755 build/release/wallpiper-portal-${portal} $out/libexec/wallpiper/
